@@ -1,14 +1,26 @@
 # Chiral Terminal
 
-A plain terminal with four hidden edges. By default it's just your shell, full screen.
+A plain terminal with hidden edges. By default it's just your shell, full screen. **Ctrl+H** shows a
+sheet with drawings of every key.
 
-| Key | What appears |
+**Shift + arrows: the terminal station**
+
+| Key | What it does |
 |---|---|
+| **Shift+→** | a new terminal split on the right, in the folder you are in; every press adds another |
+| **Shift+←** | closes the last split (with no splits it does nothing; a split running a program stays open) |
 | **Shift+↑** | command bar: commands, `@file`, `#ask the AI agent`, `1`–`9` window, or any shell command |
-| **Shift+←** | closes a terminal column: the focused one, otherwise the rightmost (the main terminal is never closed) |
-| **Ctrl+Shift+F** | file tree (set "Open when the mouse touches the left edge" in Settings to open it by mouse too): enter open · `x` hex · `o` Nautilus · `t` shell here |
-| **Shift+↓** (or mouse at the bottom edge) | window bar: every sub-terminal, `1`–`9` jump, `t` tile, `h` hide all |
-| **Shift+→** | a new terminal column on the right, in the folder you are in; every press adds another. Columns share the width; the focused one has the bigger font. `exit` or **Ctrl+Shift+W** closes a column |
+| **Shift+↓** (or mouse at the bottom edge) | window bar: every floating window, `1`–`9` jump, `t` tile, `h` hide all |
+
+Splits share the width; the focused one has the bigger font. `exit` or **Ctrl+Shift+W** closes a split.
+
+**Alt+Shift + arrows: places**
+
+| Key | What it does |
+|---|---|
+| **Alt+Shift+←** | file tree on the left: enter open · `x` hex · `o` Nautilus · `t` shell here |
+| **Alt+Shift+→** | Places on the right: your favorite folders and the folders Chiral was in lately. Enter or click moves the terminal you were in there (a new split opens if a program runs in it). **Add to favorites** adds the folder you are in; ✕ or Delete removes a favorite. Kept in `~/.config/chiral/places.json` |
+| **Alt+Shift+↑ / ↓** | free for now |
 
 - Sub-terminals and AI agent windows **float above everything**: the file tree, the main terminal and all
   columns.
@@ -20,7 +32,7 @@ A plain terminal with four hidden edges. By default it's just your shell, full s
   `command nano file` to run it in place. In a sub-terminal, programs run where you type them.
 - **Smart Shift+arrows:** while nano/vim/etc. run in the focused terminal, Shift+arrows go to them (text
   selection). **Ctrl+Shift+arrows** always reach Chiral.
-- **Tree follows into the main terminal:** landing on a folder in the Ctrl+O tree `cd`s the main terminal
+- **Tree follows into the main terminal:** landing on a folder in the tree `cd`s the main terminal
   there (only when it sits at an empty prompt; nothing typed is touched). Files still open a preview.
 - **Hidden files:** the **H** chip on the right of the top bar (next to the agent icons) shows or hides
   dotfiles in the tree. (The *H n* on the left is the count of binary files.)
@@ -43,6 +55,14 @@ A plain terminal with four hidden edges. By default it's just your shell, full s
 - **Ctrl+←/→** moves focus: file tree → main terminal → floating windows → columns. The focused
   terminal's border lights up in the accent color; others have a gray border.
 - **Ctrl+Shift+C / V** copy / paste.
+
+## Android screen
+
+While an Android phone is connected over adb (USB debugging on), the top bar shows **adb scrcpy**
+next to N NC H. Click it (or Shift+↑ → "android screen") and the phone's screen opens in a floating
+window, sized to the phone. The mouse drives the phone; point at its screen to type into it. The
+**log** tab is scrcpy's own output. Closing the window stops scrcpy. With several phones, the chip
+asks which one. Needs `adb` and `scrcpy`, on X11.
 
 ## Team sessions
 
@@ -81,9 +101,19 @@ live previews, accent colours, strands and animations, fonts and auto-sizing, tr
 AI agents and key behaviour. Every change applies at once and is saved to `~/.config/chiral/chiral.toml`
 (still editable by hand: "Open settings file").
 
-Themes: Chiral Dark, Nord, Catppuccin Mocha, Tokyo Night, Everforest, Rosé Pine, Kanagawa, Gruvbox Dark,
-Solarized Dark, High Contrast, the CRT themes Green, Amber, White, Cyan and Plasma (letters fade in like a picture
-tube, moving lines leave a short ghost, scanlines; tune it in `chiral/crt.py`), and light: Chiral Light, Catppuccin Latte, Gruvbox Light, Solarized Light.
+Themes, in three tabs under Settings → Appearance:
+
+- **Dark**: Chiral Dark, Nord, Catppuccin Mocha, Tokyo Night, Everforest, Rosé Pine, Kanagawa, Gruvbox Dark,
+  Solarized Dark, High Contrast.
+- **Light**: Chiral Light, Catppuccin Latte, Gruvbox Light, Solarized Light.
+- **CRT** (letters fade in like a picture tube, moving lines leave a short ghost, scanlines, and the picture
+  bends like curved TV glass: **Glass curve** slider on the CRT tab, or `crt_bend = 0..20` in the settings file;
+  tune the rest in `chiral/crt.py`):
+  - *single-colour phosphor*: Green, Amber, White, Cyan, Plasma, Blue, Red, Violet, Lime, VFD Teal, Paper White,
+    Rose, Ice (`crt`, `crt-amber`, ... `crt-ice` in the settings file);
+  - *colour picture tube*: Arcade, Living-room TV, Synthwave, Sepia Newsreel (`crt-arcade`, `crt-trinitron`,
+    `crt-synthwave`, `crt-sepia`).
+
 Each brings its own accent (accent "theme"), or pick one.
 
 ## Install

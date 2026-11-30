@@ -260,6 +260,33 @@ class SettingsWindow(Gtk.Window):
         combo.connect('changed', lambda c: self.set(path, c.get_active_id()))
         return combo
 
+    def _slider(self, path, lo, hi, default, fmt):
+        """A slider for a whole number; saved half a second after it stops moving."""
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 1)
+        scale.set_digits(0)
+        scale.set_size_request(220, -1)
+        scale.set_value_pos(Gtk.PositionType.RIGHT)
+        try:
+            scale.set_value(float(self.get(path, default)))
+        except (TypeError, ValueError):
+            scale.set_value(default)
+        for mark in (lo, default, hi):
+            scale.add_mark(mark, Gtk.PositionType.BOTTOM, None)
+        scale.connect('format-value', lambda _s, v: fmt(int(round(v))))
+        source = [0]
+
+        def changed(s):
+            if source[0]:
+                GLib.source_remove(source[0])
+
+            def commit():
+                source[0] = 0
+                self.set(path, int(round(s.get_value())))
+                return False
+            source[0] = GLib.timeout_add(250, commit)
+        scale.connect('value-changed', changed)
+        return scale
+
     def _spin(self, path, lo, hi, step, default, digits=0):
         spin = Gtk.SpinButton.new_with_range(lo, hi, step)
         spin.set_digits(digits)
@@ -295,21 +322,68 @@ class SettingsWindow(Gtk.Window):
     def _page_appearance(self):
         box = self._page('appearance', 'Appearance')
         self.cards = []
-        for title, dark in (('Dark themes', True), ('Light themes', False)):
-            self._heading(box, title)
-            flow = Gtk.FlowBox()
-            flow.set_selection_mode(Gtk.SelectionMode.NONE)
-            flow.set_max_children_per_line(4)
-            flow.set_min_children_per_line(2)
-            flow.set_column_spacing(10)
-            flow.set_row_spacing(10)
-            for name, th in themes.THEMES.items():
-                if th['dark'] == dark:
-                    card = ThemeCard(name, self._pick_theme)
-                    card.set_selected(name == self.get('theme'))
-                    self.cards.append(card)
-                    flow.add(card)
-            box.pack_start(flow, False, False, 0)
+        # themes in tabs: Dark, Light and CRT (picture tubes, in two families); opens on the current one's tab
+        groups = [
+            ('dark', 'Dark', [(None, None, lambda th: th['dark'] and not th.get('crt'))]),
+            ('light', 'Light', [(None, None, lambda th: not th['dark'])]),
+            ('crt', 'CRT', [
+                ('Single-colour phosphor',
+                 'One glowing colour, like old monitors; errors keep a colour of their own.',
+                 lambda th: th.get('crt') and th.get('tube', 'phosphor') == 'phosphor'),
+                ('Colour picture tube',
+                 'All the colours, seen through the same glass.',
+                 lambda th: th.get('crt') and th.get('tube') == 'colour'),
+            ]),
+        ]
+        self._heading(box, 'Theme')
+        stack = Gtk.Stack()
+        stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        stack.set_homogeneous(False)
+        switcher = Gtk.StackSwitcher()
+        switcher.set_stack(stack)
+        switcher.set_halign(Gtk.Align.START)
+        box.pack_start(switcher, False, False, 0)
+        box.pack_start(stack, False, False, 0)
+        current = themes.THEMES.get(self.get('theme'), {})
+        start = 'crt' if current.get('crt') else 'dark' if current.get('dark', True) else 'light'
+        for key, tab, sections in groups:
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            page.set_margin_top(8)
+            if key == 'crt':
+                note = Gtk.Label(label='Letters fade in, moving lines leave a short glow, with scanlines, '
+                                       'behind curved glass like a real TV.', xalign=0)
+                note.get_style_context().add_class('dim-label')
+                page.pack_start(note, False, False, 0)
+                self._row(page, 'Glass curve', self._slider('crt_bend', 0, 20, 7, lambda v: 'flat' if not v else '%d%%' % v),
+                          'How much the picture bends, like the curved glass of an old TV. 0 is flat.')
+            for title, hint, keep in sections:
+                if title:
+                    head = Gtk.Label(xalign=0)
+                    head.set_markup('<b>%s</b>' % title)
+                    head.set_margin_top(8)
+                    page.pack_start(head, False, False, 0)
+                    sub = Gtk.Label(label=hint, xalign=0)
+                    sub.get_style_context().add_class('dim-label')
+                    page.pack_start(sub, False, False, 0)
+                flow = Gtk.FlowBox()
+                flow.set_selection_mode(Gtk.SelectionMode.NONE)
+                flow.set_max_children_per_line(4)
+                flow.set_min_children_per_line(2)
+                flow.set_column_spacing(10)
+                flow.set_row_spacing(10)
+                flow.set_homogeneous(True)
+                for name, th in themes.THEMES.items():
+                    if keep(th):
+                        card = ThemeCard(name, self._pick_theme)
+                        card.set_selected(name == self.get('theme'))
+                        self.cards.append(card)
+                        flow.add(card)
+                page.pack_start(flow, False, False, 0)
+            stack.add_titled(page, key, '%s  (%d)' % (tab, sum(1 for th in themes.THEMES.values()
+                                                             if any(k(th) for _t, _h, k in sections))))
+        stack.show_all()
+        stack.set_visible_child_name(start)
+        self.theme_stack = stack
 
         self._heading(box, 'Accent colour')
         hint = Gtk.Label(label='Borders of the focused terminal, the cursor, highlights. "T" follows the theme.', xalign=0)
@@ -389,7 +463,7 @@ class SettingsWindow(Gtk.Window):
         self._heading(box, 'Top bar')
         self._row(box, 'Terminal awareness bar', self._switch('awareness', True),
                   'git branch and changes, H for binary files, py / node / docker / make.')
-        self._heading(box, 'File tree (Ctrl+O)')
+        self._heading(box, 'File tree (Alt+Shift+←)')
         self._row(box, 'Open when the mouse touches the left edge', self._switch('tree.hover', False))
         self._row(box, 'Live preview while moving through it', self._switch('tree.preview', True),
                   'Folders as a shell there, binaries in hex, text read-only.')
@@ -533,11 +607,13 @@ class SettingsWindow(Gtk.Window):
                                                                        ('always', 'Always move focus'), ('off', 'Off')], 'smart'))
         self._heading(box, 'All shortcuts')
         keys = [
-            ('Shift+→ / Shift+←', 'add / close a terminal column'),
-            ('Ctrl+← / Ctrl+→', 'move focus between terminals'),
+            ('Ctrl+H', 'all keys, drawn'),
+            ('Shift+→ / Shift+←', 'add a split / close the last split'),
             ('Shift+↑', 'command bar (AI agent, themes, files, commands)'),
             ('Shift+↓', 'window bar: every floating window'),
-            ('Ctrl+O', 'file tree with live preview'),
+            ('Alt+Shift+←', 'file tree with live preview'),
+            ('Alt+Shift+→', 'places: favorite and recent folders'),
+            ('Ctrl+← / Ctrl+→', 'move focus between terminals'),
             ('Ctrl+Shift+T / W', 'new / close floating terminal'),
             ('Ctrl+Shift+E', 'AI agent explains the last failure'),
             ('Ctrl + wheel, Ctrl+= / Ctrl+-', 'zoom the terminal · Ctrl+0 resets'),

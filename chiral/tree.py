@@ -1,4 +1,4 @@
-"""Ctrl+O file tree. Takes its own space on the left; also appears when the mouse touches the left edge.
+"""Alt+Shift+← file tree. Takes its own space on the left (the left edge opens it too if tree.hover is on).
 
 Moving through it with the keys shows a live preview window: a folder as a shell in that folder, a
 binary in the hex viewer, a text file read-only. Space keeps the preview; Enter opens a file for real

@@ -12,13 +12,13 @@ gi.require_version('Gst', '1.0')
 def main():
     args = sys.argv[1:]
     before_dashdash = args[:args.index('--')] if '--' in args else args
+    from gi.repository import GLib
+    GLib.set_prgname('chiral')          # before GTK starts (importing .app does that): the window class, so the
+    GLib.set_application_name('Chiral Terminal')   # dock shows Chiral, not "__main__.py"
     from .app import USAGE, ChiralApp
     if '-h' in before_dashdash or '--help' in before_dashdash:
         print(USAGE)
         return 0
-    from gi.repository import GLib
-    GLib.set_prgname('chiral')
-    GLib.set_application_name('Chiral Terminal')
     from gi.repository import Gtk
     Gtk.Window.set_default_icon_name('org.chiral.Chiral')
     app = ChiralApp()

@@ -4,11 +4,20 @@ Every frame the terminal is drawn offscreen and blended into a "phosphor" pictur
 frames. Pixels that light up get there over ~0.15 s, so letters fade in as you type; pixels that go dark
 fade a little faster, so lines that move (Enter, scrolling) leave a short ghost. Scanlines, a faint glow
 and a vignette are laid on top. When nothing changes, the phosphor settles on the real picture.
+
+The glass is curved like a TV tube: the picture bulges, its edges bow and the corners round off into
+black. Nothing is cut off; text near the corners is squeezed a little. Mouse clicks go through the same
+bend, so they land on the letter you see.
 """
 import time
 
 import cairo
 from gi.repository import GLib
+
+try:
+    import numpy as np
+except ImportError:          # no numpy: a flat screen
+    np = None
 
 RISE = 0.20          # per 16 ms, share of the way a brightening pixel moves to its new value
 FALL = 0.34          # ... and a darkening one (the ghost of a moved letter)
@@ -18,6 +27,93 @@ GLOW = 0.055         # strength of each of the four 1-px glow copies
 SCANLINE_PERIOD = 3  # px
 SCANLINE_ALPHA = 0.22
 VIGNETTE_ALPHA = 0.42
+BEND = 7             # default curvature of the glass, in % (settings: crt_bend, 0 = flat)
+SMOOTH_BAND = 2      # px: the smooth (settled) bend stretches the picture in strips this wide
+
+
+def _curve(k, u):
+    return 1 + k * u * u
+
+
+def bend_source(x, y, w, h, k):
+    """Where on the flat picture the point (x, y) of the curved glass looks (k = BEND / 100).
+    Columns are stretched first (y), then rows (x); outside 0..w, 0..h is black."""
+    cx, cy = w / 2, h / 2
+    y2 = cy + (y - cy) * _curve(k, 2 * x / w - 1)
+    x2 = cx + (x - cx) * _curve(k, 2 * y2 / h - 1)
+    return x2, y2
+
+
+class _Lens:
+    """The bend, two ways. `fast`: a lookup table, every pixel of the glass copies one pixel of the flat
+    picture (~2 ms; used while the text moves). `smooth`: cairo stretches rows, then columns, blending
+    neighbouring pixels (~15 ms; used once the picture settles, so the text you read is clean)."""
+
+    def __init__(self, surface, w, h, k):
+        self.w, self.h, self.k = w, h, k
+        self.mids = {}                         # the in-between picture of the smooth bend, per format
+        self.index = self.keep = None
+        if np is None:
+            return
+        pw, ph, stride = surface.get_width(), surface.get_height(), surface.get_stride() // 4
+        ys, xs = np.mgrid[0:ph, 0:pw].astype(np.float32)
+        sx, sy = bend_source((xs + 0.5) * w / pw, (ys + 0.5) * h / ph, w, h, k)
+        px = np.floor(sx * pw / w).astype(np.int64)
+        py = np.floor(sy * ph / h).astype(np.int64)
+        inside = (px >= 0) & (px < pw) & (py >= 0) & (py < ph)
+        self.index = np.where(inside, py * stride + px, 0).astype(np.int32)
+        self.keep = inside.astype(np.uint32) * 0xFFFFFFFF     # outside the glass: black (and clear)
+        self.shape, self.stride = (ph, pw), stride
+
+    def fast(self, src, dst):
+        if self.index is None:
+            return self.smooth(src, dst)
+        src.flush()
+        dst.flush()
+        flat = np.ndarray((src.get_height() * self.stride,), np.uint32, src.get_data())
+        out = np.ndarray((dst.get_height(), dst.get_stride() // 4), np.uint32, dst.get_data())
+        ph, pw = self.shape
+        np.take(flat, self.index, out=out[:ph, :pw])
+        out[:ph, :pw] &= self.keep
+        dst.mark_dirty()
+
+    def smooth(self, src, dst):
+        w, h, k = self.w, self.h, self.k
+        cx, cy = w / 2, h / 2
+        band = SMOOTH_BAND
+        fmt = dst.get_format()
+        mid = self.mids.get(fmt)
+        if mid is None:
+            mid = self.mids[fmt] = cairo.ImageSurface(fmt, dst.get_width(), dst.get_height())
+            mid.set_device_scale(*dst.get_device_scale())
+        for source, target, rows in ((src, mid, True), (mid, dst, False)):
+            cr = cairo.Context(target)
+            cr.set_operator(cairo.OPERATOR_SOURCE)
+            cr.set_source_rgba(0, 0, 0, 1 if fmt == cairo.FORMAT_RGB24 else 0)   # outside the glass
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+            pos, end = 0, (h if rows else w)
+            while pos < end:
+                c = _curve(k, 2 * (pos + band / 2) / end - 1)
+                cr.save()
+                if rows:                       # row y shows flat x in cx ± (x - cx) * c
+                    cr.rectangle(0, pos, w, band)
+                    cr.clip()
+                    cr.translate(cx, 0)
+                    cr.scale(1 / c, 1)
+                    cr.translate(-cx, 0)
+                else:                          # column x shows y in cy ± (y - cy) * c
+                    cr.rectangle(pos, 0, band, h)
+                    cr.clip()
+                    cr.translate(0, cy)
+                    cr.scale(1, 1 / c)
+                    cr.translate(0, -cy)
+                pat = cairo.SurfacePattern(source)
+                pat.set_filter(cairo.FILTER_BILINEAR)
+                cr.set_source(pat)
+                cr.paint()
+                cr.restore()
+                pos += band
 
 
 def _surface(w, h, scale, fmt=cairo.FORMAT_RGB24):
@@ -48,12 +144,14 @@ def _overlay(w, h, scale):
 class Phosphor:
     """The CRT picture of one terminal. `animate()` says whether persistence runs (CRT theme, animations on)."""
 
-    def __init__(self, term, animate):
+    def __init__(self, term, animate, bend=lambda: BEND):
         self.term = term
         self.animate = animate
+        self.bend = bend             # curvature of the glass, in %
         self.inner = False           # True while the real terminal draws into our offscreen frame
         self.size = None
         self.frame = self.screen = self.tmp = self.overlay = None
+        self.lens = self.bent = self.flat_overlay = None
         self.until = 0.0
         self.last = 0.0
         self.tick = 0
@@ -88,6 +186,16 @@ class Phosphor:
             self.size = (w, h, scale)
             self.frame, self.screen, self.tmp = (_surface(w, h, scale) for _ in range(3))
             self.overlay = _overlay(w, h, scale)
+            self.flat_overlay = self.overlay
+            self.lens = self.bent = None
+        k = max(0.0, min(30.0, float(self.bend() or 0))) / 100
+        if (self.lens.k if self.lens else 0) != k:
+            self.lens = _Lens(self.screen, w, h, k) if k else None
+            self.bent = _surface(w, h, scale) if k else None
+            self.overlay = self.flat_overlay
+            if self.lens is not None:          # the scanlines bend with the glass
+                self.overlay = _surface(w, h, scale, cairo.FORMAT_ARGB32)
+                self.lens.smooth(self.flat_overlay, self.overlay)
 
         self.inner = True                      # the terminal paints its background and text here
         try:
@@ -96,7 +204,8 @@ class Phosphor:
             self.inner = False
 
         now = time.monotonic()
-        if not fresh and now <= self.until + 0.05 and self.animate():
+        moving = not fresh and now <= self.until + 0.05 and self.animate()
+        if moving:
             self._blend(min(max(now - self.last, 0.001), 0.1))
         else:                                  # settled: the phosphor shows the real picture
             sc = cairo.Context(self.screen)
@@ -105,13 +214,17 @@ class Phosphor:
             sc.paint()
         self.last = now
 
+        shown = self.screen
+        if self.lens is not None:              # through the curved glass: fast while moving, smooth at rest
+            (self.lens.fast if moving else self.lens.smooth)(self.screen, self.bent)
+            shown = self.bent
         cr.save()
         cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_surface(self.screen, 0, 0)
+        cr.set_source_surface(shown, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_ADD)    # glow: the picture again, 1 px around, faintly
         for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            cr.set_source_surface(self.screen, dx, dy)
+            cr.set_source_surface(shown, dx, dy)
             cr.paint_with_alpha(GLOW)
         cr.set_operator(cairo.OPERATOR_OVER)
         cr.set_source_surface(self.overlay, 0, 0)

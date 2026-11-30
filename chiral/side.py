@@ -1,4 +1,5 @@
-"""Shift+→ terminal columns: each press adds a plain shell to the right and focuses it.
+"""Terminal splits: Shift+→ adds a plain shell on the right and focuses it; Shift+← closes the last split
+(nothing when there are none; a split running a program stays open).
 
 All columns (the main terminal included) share the width equally. The focused one shows the normal
 font size; the others drop a few points (`font.unfocused_drop`), so Ctrl+←/→ moves a "bigger text"

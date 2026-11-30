@@ -10,11 +10,11 @@ import subprocess
 import shutil
 import threading
 
-from gi.repository import GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk
 
 from .agent_chips import AgentChips
 from .brand import BrandMark
-from . import config, session
+from . import android, config, session
 
 BINARY_EXT = {'.bin', '.hex', '.elf', '.o', '.so', '.a', '.img', '.iso', '.dat', '.exe', '.dll',
               '.class', '.pyc', '.dfu', '.uf2', '.srec', '.fw', '.rom', '.dump'}
@@ -173,7 +173,7 @@ class AwarenessBar(Gtk.EventBox):
         self.row.pack_end(self.right, False, False, 0)
         self.agent_chips = AgentChips(win)          # Claude · Codex · Local, with usage orbs
         self.row.pack_end(self.agent_chips, False, False, 6)
-        # H = the tree (Ctrl+O) shows hidden files (dotfiles)
+        # H = the tree (Alt+Shift+←) shows hidden files (dotfiles)
         self.hidden_btn = self._chip('H', '', lambda *_: self.toggle_hidden())
         self.row.pack_end(self.hidden_btn, False, False, 0)
         self.update_hidden()
@@ -183,6 +183,13 @@ class AwarenessBar(Gtk.EventBox):
         self.n_btn = self._chip('N', 'share your terminals with the people in Settings → Team', lambda *_: self.win.toggle_share())
         self.row.pack_end(self.nc_btn, False, False, 0)
         self.row.pack_end(self.n_btn, False, False, 0)
+
+        # adb scrcpy: shown while an android phone is connected over adb; a click shows its screen
+        self.adb_btn = self._chip('adb scrcpy', '', self._open_adb)
+        self.adb_btn.set_no_show_all(True)
+        self.row.pack_end(self.adb_btn, False, False, 0)
+        android.watch(self._on_devices)
+        self.connect('destroy', lambda *_: android.unwatch(self._on_devices))
         self.nc_popover = None
         self.update_share()
         GLib.timeout_add_seconds(REFRESH_S, self._tick)
@@ -203,6 +210,28 @@ class AwarenessBar(Gtk.EventBox):
         box.connect('button-press-event', lambda *_: (cb(), True)[1])
         return box
 
+    def _on_devices(self, found):
+        if not found:
+            self.adb_btn.hide()
+            return
+        self.adb_btn.label.set_markup('<b>adb scrcpy%s</b>' % (' · %d' % len(found) if len(found) > 1 else ''))
+        self.adb_btn.set_tooltip_text('android on adb: %s · click to show its screen here'
+                                      % ', '.join(m for _s, m in found))
+        self._reveal(self.adb_btn)
+
+    def _open_adb(self):
+        found = android.devices()
+        if len(found) <= 1:
+            self.win.open_android()
+            return
+        menu = Gtk.Menu()
+        for serial, model in found:
+            item = Gtk.MenuItem(label='%s  (%s)' % (model, serial))
+            item.connect('activate', lambda _i, s=serial: self.win.open_android(s))
+            menu.append(item)
+        menu.show_all()
+        menu.popup_at_widget(self.adb_btn, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
     def toggle_hidden(self):
         tree_cfg = self.win.cfg.setdefault('tree', {})
         tree_cfg['show_hidden'] = not tree_cfg.get('show_hidden', False)
@@ -219,7 +248,7 @@ class AwarenessBar(Gtk.EventBox):
         on = self.win.cfg.get('tree', {}).get('show_hidden', False)
         (self.hidden_btn.get_style_context().add_class if on else
          self.hidden_btn.get_style_context().remove_class)('on')
-        self.hidden_btn.set_tooltip_text('hidden files in the tree (Ctrl+O): %s · click to %s'
+        self.hidden_btn.set_tooltip_text('hidden files in the tree (Alt+Shift+←): %s · click to %s'
                                          % ('shown' if on else 'hidden', 'hide them' if on else 'show them'))
 
     def update_share(self):

@@ -24,8 +24,9 @@ USAGE = '''usage: chiral [PATH[:LINE]]...        open a folder or file (files op
                                       run PROGRAM in a sub-terminal (used by the shell integration;
                                       --wait returns when it closes, so it works as $EDITOR)
 
-keys:  Shift+→ new terminal column   Shift+← close it   Shift+↑ command bar   Shift+↓ windows
-       Ctrl+Shift+F files   Ctrl+←/→ move focus   Shift+↑ → "AI agent" opens Claude in a floating window
+keys:  Shift+→ add a split   Shift+← close the last split  Shift+↑ command bar   Shift+↓ windows
+       Alt+Shift+← file tree   Alt+Shift+→ favorites and recent folders   Ctrl+H all keys, drawn
+       Ctrl+←/→ move focus   Shift+↑ → "AI agent" opens Claude in a floating window
        Ctrl+Shift+T new sub-terminal   Ctrl+Shift+W close it   Ctrl+Shift+E Claude explains the last failure
        Ctrl+Shift+arrows reach Chiral even while nano/vim are running
 '''

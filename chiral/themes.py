@@ -69,35 +69,98 @@ THEMES = {
     # picture-tube themes: letters fade in, moving lines leave a short ghost, scanlines (see crt.py).
     # Each is one phosphor colour; the ANSI colours are shades of it, with red kept apart for errors.
     'crt': {                                            # P1 green (the name stays 'crt' for saved settings)
-        'label': 'CRT Green', 'dark': True, 'accent': '#5cff8a', 'crt': True,
+        'label': 'CRT Green', 'dark': True, 'tube': 'phosphor', 'accent': '#5cff8a', 'crt': True,
         'bg': '#030904', 'fg': '#6dfa8e', 'pane': '#050d07', 'hdr': '#0b1a0f', 'line': '#17351f', 'dim': '#3d7a4d',
         'palette': ['#0c1f12', '#ff6a4d', '#5cff8a', '#d8ff6a', '#4fd6a0', '#9ef2b4', '#3fffc8', '#9cffb3',
                     '#2c5c3a', '#ff8f75', '#8dffad', '#e8ff9a', '#7ff0c2', '#c4ffd5', '#8affe0', '#e6ffec'],
     },
     'crt-amber': {                                      # P3 amber
-        'label': 'CRT Amber', 'dark': True, 'accent': '#ffb000', 'crt': True,
+        'label': 'CRT Amber', 'dark': True, 'tube': 'phosphor', 'accent': '#ffb000', 'crt': True,
         'bg': '#0b0700', 'fg': '#ffb43a', 'pane': '#0f0a02', 'hdr': '#1f1505', 'line': '#3d2a0c', 'dim': '#8a6224',
         'palette': ['#1f1505', '#ff5a36', '#e6c34a', '#ffcc33', '#e08a2e', '#ff9e5e', '#ffd98a', '#ffc46b',
                     '#5a3f12', '#ff8060', '#f2d56e', '#ffe066', '#f0a552', '#ffbb88', '#ffe8b0', '#fff0d6'],
     },
     'crt-white': {                                      # P4 white, slightly blue like a monochrome monitor
-        'label': 'CRT White', 'dark': True, 'accent': '#d9e6ff', 'crt': True,
+        'label': 'CRT White', 'dark': True, 'tube': 'phosphor', 'accent': '#d9e6ff', 'crt': True,
         'bg': '#06070a', 'fg': '#d7dde8', 'pane': '#090a0e', 'hdr': '#14161c', 'line': '#2a2e38', 'dim': '#6c7282',
         'palette': ['#14161c', '#ff7a6e', '#c8f0c8', '#f2e6b8', '#a9c1ff', '#d9c4f2', '#b8e8ef', '#c9ced8',
                     '#4a4f5c', '#ff9d94', '#e0ffe0', '#fff4cc', '#c8d7ff', '#ead9ff', '#d4f6fa', '#ffffff'],
     },
     'crt-cyan': {                                       # P7 radar blue-white
-        'label': 'CRT Cyan', 'dark': True, 'accent': '#44e0ff', 'crt': True,
+        'label': 'CRT Cyan', 'dark': True, 'tube': 'phosphor', 'accent': '#44e0ff', 'crt': True,
         'bg': '#01070b', 'fg': '#7fe6ff', 'pane': '#030b10', 'hdr': '#08171f', 'line': '#12313f', 'dim': '#3a7488',
         'palette': ['#08171f', '#ff6f7d', '#5cf2d0', '#c8f07a', '#4fa8ff', '#a89bff', '#44e0ff', '#a8eeff',
                     '#24505f', '#ff96a0', '#8af7de', '#dcf7a2', '#80c2ff', '#c4bcff', '#88ecff', '#e6faff'],
     },
     'crt-plasma': {                                     # gas-plasma orange-red, like early portable computers
-        'label': 'CRT Plasma', 'dark': True, 'accent': '#ff6a1a', 'crt': True,
+        'label': 'CRT Plasma', 'dark': True, 'tube': 'phosphor', 'accent': '#ff6a1a', 'crt': True,
         'bg': '#0c0301', 'fg': '#ff7a2e', 'pane': '#100502', 'hdr': '#220b04', 'line': '#44170a', 'dim': '#8f3f1c',
         'palette': ['#220b04', '#ff3b3b', '#ffb03a', '#ffd04a', '#ff8a52', '#ff6f8a', '#ffb98a', '#ff9a5c',
                     '#5e200c', '#ff6b6b', '#ffc870', '#ffe080', '#ffaa7f', '#ff9aae', '#ffd2b0', '#ffe9d9'],
     },
+}
+
+
+def _mix(a, b, t):
+    """a moved toward b by t (0..1), as #rrggbb."""
+    ca = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
+    cb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#%02x%02x%02x' % tuple(round(x + (y - x) * t) for x, y in zip(ca, cb))
+
+
+def _phosphor(label, bg, fg, accent, err):
+    """A one-colour picture tube: every ANSI colour is a shade of the phosphor, except errors (`err`)."""
+    w = '#ffffff'
+    return {
+        'label': label, 'dark': True, 'tube': 'phosphor', 'accent': accent, 'crt': True,
+        'bg': bg, 'fg': fg, 'pane': _mix(bg, fg, 0.02), 'hdr': _mix(bg, fg, 0.08),
+        'line': _mix(bg, fg, 0.18), 'dim': _mix(bg, fg, 0.48),
+        'palette': [_mix(bg, fg, 0.12), err, fg, _mix(fg, w, 0.4), _mix(fg, bg, 0.3), _mix(fg, w, 0.2),
+                    _mix(fg, w, 0.55), _mix(fg, w, 0.3),
+                    _mix(bg, fg, 0.35), _mix(err, w, 0.3), _mix(fg, w, 0.25), _mix(fg, w, 0.6),
+                    _mix(fg, w, 0.1), _mix(fg, w, 0.4), _mix(fg, w, 0.7), _mix(fg, w, 0.85)],
+    }
+
+
+THEMES.update({
+    # more one-colour phosphors
+    'crt-blue': _phosphor('CRT Blue', '#01040c', '#6fb0ff', '#4d9dff', '#ff6a5c'),
+    'crt-red': _phosphor('CRT Red', '#0b0202', '#ff5248', '#ff3b3b', '#ffe08a'),    # errors in amber here
+    'crt-violet': _phosphor('CRT Violet', '#07020c', '#c99bff', '#b06dff', '#ff6a7a'),
+    'crt-lime': _phosphor('CRT Lime', '#050901', '#b9ff4a', '#a6f23a', '#ff6a4d'),
+    'crt-vfd': _phosphor('CRT VFD Teal', '#010a08', '#3ff5c8', '#22e6b8', '#ff6f7d'),
+    'crt-paper': _phosphor('CRT Paper White', '#0a0806', '#f2e6d0', '#ffd9a0', '#ff7a5c'),
+    'crt-rose': _phosphor('CRT Rose', '#0c0306', '#ff8fb8', '#ff6fa6', '#ffd36a'),
+    'crt-ice': _phosphor('CRT Ice', '#02070a', '#bdefff', '#8fe3ff', '#ff7a8a'),
+
+    # colour picture tubes: the full set of colours, through the same glass
+    'crt-arcade': {
+        'label': 'CRT Arcade', 'dark': True, 'tube': 'colour', 'accent': '#ff3fa4', 'crt': True,
+        'bg': '#05040a', 'fg': '#ece8f6', 'pane': '#08070f', 'hdr': '#14121f', 'line': '#2a2640', 'dim': '#7a7494',
+        'palette': ['#1a1726', '#ff3355', '#3dff6e', '#ffe23d', '#3d8bff', '#ff3fd2', '#3df2ff', '#e8e4f2',
+                    '#4a4560', '#ff6680', '#7dff9c', '#fff07a', '#7ab0ff', '#ff7ae0', '#85f8ff', '#ffffff'],
+    },
+    'crt-trinitron': {
+        'label': 'CRT Living-room TV', 'dark': True, 'tube': 'colour', 'accent': '#4fc3ff', 'crt': True,
+        'bg': '#0a0a0c', 'fg': '#dedbd0', 'pane': '#0e0e11', 'hdr': '#1a1a1f', 'line': '#2f2f36', 'dim': '#85847d',
+        'palette': ['#22222a', '#e0524a', '#7cc46a', '#e8c25a', '#4f8fd6', '#c27ac8', '#4fc3c8', '#d0cdc2',
+                    '#55555f', '#f07a72', '#9ed88e', '#f4d68a', '#7cb0ec', '#d8a0dc', '#80dade', '#f6f3ea'],
+    },
+    'crt-synthwave': {
+        'label': 'CRT Synthwave', 'dark': True, 'tube': 'colour', 'accent': '#ff4fd8', 'crt': True,
+        'bg': '#0d0420', 'fg': '#f6d8ff', 'pane': '#120628', 'hdr': '#1f0c3d', 'line': '#3a1a66', 'dim': '#9a76c2',
+        'palette': ['#241047', '#ff3f7f', '#4fffb0', '#ffe14f', '#4f9dff', '#ff4fd8', '#3ff0ff', '#eedcff',
+                    '#4e2c80', '#ff7aa6', '#8affcc', '#fff08a', '#8abfff', '#ff8ae6', '#88f6ff', '#ffffff'],
+    },
+    'crt-sepia': {
+        'label': 'CRT Sepia Newsreel', 'dark': True, 'tube': 'colour', 'accent': '#e0a860', 'crt': True,
+        'bg': '#0d0906', 'fg': '#e8d3b0', 'pane': '#110c08', 'hdr': '#1f170f', 'line': '#3a2c1d', 'dim': '#8f7a5c',
+        'palette': ['#2a2016', '#d8684a', '#a8b46a', '#e0b860', '#8a9cb0', '#c08a8a', '#9cb8a8', '#d8c6a6',
+                    '#5c4a36', '#e88c70', '#c0cc8a', '#f0cc80', '#a8b8cc', '#d8a8a8', '#b8d0c0', '#f6ead6'],
+    },
+})
+
+THEMES.update({
     'chiral-light': {
         'label': 'Chiral Light', 'dark': False, 'accent': '#a4610c',
         'bg': '#faf8f3', 'fg': '#23211d', 'pane': '#f1ede4', 'hdr': '#e2dccd', 'line': '#cfc8b8', 'dim': '#8a8475',
@@ -122,7 +185,7 @@ THEMES = {
         'palette': ['#073642', '#dc322f', '#859900', '#b58900', '#268bd2', '#d33682', '#2aa198', '#eee8d5',
                     '#586e75', '#cb4b16', '#93a1a1', '#b58900', '#839496', '#6c71c4', '#93a1a1', '#002b36'],
     },
-}
+})
 
 # 'theme' uses the accent that comes with the chosen theme
 ACCENTS = {

@@ -11,6 +11,7 @@ DEFAULTS = {
     'accent': 'theme',
     'animations': 'normal',
     'background': 'strands',
+    'crt_bend': 7,
     'editor': '',
     'awareness': True,
     'popout': ['nano', 'vim', 'vi', 'nvim', 'less', 'man', 'htop', 'top'],
@@ -39,6 +40,7 @@ theme = "chiral-dark"        # chiral-dark, nord, catppuccin-mocha, tokyo-night,
 accent = "theme"            # theme (the theme's own), amber, teal, blue, sky, sage, rose, coral, violet, lavender, or "#rrggbb"
 animations = "normal"       # normal (120 ms), fast (60 ms), off
 background = "strands"      # strands: faint moving strands behind the text; off: plain
+crt_bend = 7                # CRT themes: how curved the glass is, in % (0 = flat, 20 = fishbowl)
 editor = ""                 # empty: $EDITOR, then nano
 awareness = true            # top bar showing git, H (binary files), py/node/docker/make of the current folder
 popout = ["nano", "vim", "vi", "nvim", "less", "man", "htop", "top"]   # open in a sub-terminal when typed in the main shell
@@ -214,6 +216,7 @@ LAYOUT = [
     (None, [('theme', 'the colour theme'), ('accent', 'theme = the theme\'s own accent, a name, or "#rrggbb"'),
             ('animations', 'normal (120 ms), fast (60 ms), off'),
             ('background', 'strands: faint moving strands behind the text; off: plain'),
+            ('crt_bend', 'CRT themes: how curved the glass is, in % (0 = flat, 20 = fishbowl)'),
             ('awareness', 'top bar: git, H (binary files), py/node/docker/make of the current folder'),
             ('editor', 'empty: $EDITOR, then nano'),
             ('popout', 'open in a sub-terminal when typed in the main shell')]),

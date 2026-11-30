@@ -105,8 +105,9 @@ def add_image_tab(sub, path):
     add_tabs(sub, 'image', ImageView(sub.win, path))
 
 
-def add_tabs(sub, first, view):
-    """Two tabs in a hex-viewer sub-window: `first` (an image or a player, shown first) and hex."""
+def add_tabs(sub, first, view, second='hex'):
+    """Two tabs in a hex-viewer sub-window: `first` (an image or a player, shown first) and hex
+    (labelled `second`, e.g. "log" for the terminal behind an android screen)."""
     view.chiral_sub = sub
     view.connect('focus-in-event', lambda *_: (sub.win.focus_sub(sub, grab=False), sub.win._mark_focused(sub), False)[2])
     stack = Gtk.Stack()
@@ -120,7 +121,7 @@ def add_tabs(sub, first, view):
 
     buttons = {}
     for name in (first, 'hex'):
-        b = Gtk.Button(label=name)
+        b = Gtk.Button(label=second if name == 'hex' else name)
         b.set_relief(Gtk.ReliefStyle.NONE)
         b.set_can_focus(False)
         b.get_style_context().add_class('chiral-tab')

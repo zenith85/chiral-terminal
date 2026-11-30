@@ -1,9 +1,9 @@
-"""The Chiral window: a plain terminal with four hidden edges.
+"""The Chiral window: a plain terminal with hidden edges. Ctrl+H draws every key.
 
-  Shift+↑  command bar        Shift+←  close a terminal column (the focused one, else the last)
-  Shift+↓  window bar         Shift+→  new terminal column on the right (focused one: bigger font)
+  Shift + arrows, the station:   ← / → new split on that side   ↑ command bar   ↓ window bar
+  Alt+Shift + arrows, places:    ← file tree   → favorites and recent folders   (↑ ↓ free)
   AI agents: Shift+↑ → "AI agent" opens Claude in a floating window that watches your terminals
-  Ctrl+O or Ctrl+Shift+F file tree (touching the left edge opens it too if tree.hover is on); moving through it shows a live
+  The file tree (also by the left edge if tree.hover is on): moving through it shows a live
         preview window: folders as a shell there, binaries in hex, text read-only. Space keeps the preview
   Ctrl+Shift+T new sub-terminal · Ctrl+Shift+W close it · Ctrl+Shift+E Claude explains last failure
   Ctrl+Shift+C / V copy / paste · Ctrl + / - / 0 font of the focused terminal
@@ -27,18 +27,28 @@ from . import config, crt, fonts, shell, themes
 from .bars import CommandBar, Toast, WindowBar
 from .awareness import AwarenessBar
 from .agents import AgentManager
-from . import imageview, mediaview
+from . import android, imageview, keysheet, mediaview, places
 from .session import RemoteView, ShareServer
 from .side import Column
 from .strands import StrandField
 from .subwin import SubWindow
 from .tree import FileTree
 
-EDGE_KEYS = {Gdk.KEY_Left: 'uncolumn', Gdk.KEY_Right: 'column', Gdk.KEY_Down: 'bar', Gdk.KEY_Up: 'cmd'}
+
+def gi_x11():
+    """Load GdkX11 so X11 windows get their workspace methods (not there on Wayland)."""
+    import gi
+    gi.require_version('GdkX11', '3.0')
+    from gi.repository import GdkX11  # noqa: F401
+
+# Shift + arrows: the terminal station. Alt+Shift + arrows: places (↑ and ↓ are still free)
+EDGE_KEYS = {Gdk.KEY_Left: 'column-left', Gdk.KEY_Right: 'column', Gdk.KEY_Down: 'bar', Gdk.KEY_Up: 'cmd'}
+PLACE_KEYS = {Gdk.KEY_Left: 'tree', Gdk.KEY_Right: 'places'}
 MODS = Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SUPER_MASK
 SHIFT = Gdk.ModifierType.SHIFT_MASK
 CTRL_SHIFT = Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK
 CTRL = Gdk.ModifierType.CONTROL_MASK
+ALT_SHIFT = Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.MOD1_MASK
 CONTEXT_ENTRIES = 12
 BG_FRAME_MS = 80            # strands background: ~12 frames a second
 _seeds = itertools.count(7)
@@ -218,17 +228,21 @@ class MainWindow(Gtk.ApplicationWindow):
         self.agents = AgentManager(self)
         self.share = ShareServer(self)            # N: share this window's terminals with your team
         self.aware = AwarenessBar(self)           # top bar: what is in the focused terminal's folder
+        self.places = places.PlacesPanel(self)    # Alt+Shift+→: favorites and recent folders, on the right
+        self.keysheet = keysheet.KeySheet(self)   # Ctrl+H: drawings of every key
+        self.keysheet.set_no_show_all(True)
         outer.pack_start(self.aware, False, False, 0)
         self.revealers = {
             'tree': self._revealer(self.tree_slot, Gtk.RevealerTransitionType.SLIDE_RIGHT, Gtk.Align.START, Gtk.Align.FILL),
             'bar': self._revealer(self.bar, Gtk.RevealerTransitionType.SLIDE_UP, Gtk.Align.FILL, Gtk.Align.END),
             'cmd': self._revealer(self.cmd, Gtk.RevealerTransitionType.SLIDE_DOWN, Gtk.Align.CENTER, Gtk.Align.START),
+            'places': self._revealer(self.places, Gtk.RevealerTransitionType.SLIDE_LEFT, Gtk.Align.END, Gtk.Align.FILL),
         }
         self.left_zone = self._hot_zone(Gtk.Align.START, Gtk.Align.FILL, 3, -1, 'tree')
         self.bottom_zone = self._hot_zone(Gtk.Align.FILL, Gtk.Align.END, -1, 3, 'bar')
         self.toast_widget = Toast()
-        self.top_layers = [self.left_zone, self.bottom_zone, self.revealers['bar'],
-                           self.revealers['cmd'], self.toast_widget]
+        self.top_layers = [self.left_zone, self.bottom_zone, self.revealers['bar'], self.revealers['places'],
+                           self.revealers['cmd'], self.keysheet, self.toast_widget]
         self.overlay.add_overlay(self.tree_dock)
         for w in self.top_layers:
             self.overlay.add_overlay(w)
@@ -293,8 +307,10 @@ class MainWindow(Gtk.ApplicationWindow):
         t.connect('scroll-event', self._on_scroll)
         t.chiral_field = StrandField(next(_seeds))
         t.set_clear_background(False)      # we paint the background (and the strands) ourselves
-        t.chiral_crt = crt.Phosphor(t, self._crt_animates)
+        t.chiral_crt = crt.Phosphor(t, self._crt_animates, lambda: self.cfg.get('crt_bend', crt.BEND))
         t.connect('draw', self._draw_crt)  # first: the CRT theme shows the terminal through its phosphor
+        for sig in ('button-press-event', 'button-release-event', 'motion-notify-event'):
+            t.connect(sig, self._crt_pointer)  # ... and the mouse goes through its curved glass
         t.connect('draw', self._draw_background)
         self._style_terminal(t)
         return t
@@ -309,6 +325,14 @@ class MainWindow(Gtk.ApplicationWindow):
         if not self._crt_on() or t.chiral_crt.inner:
             return False                    # the normal drawing (or the CRT's own offscreen pass)
         return t.chiral_crt.draw(cr)
+
+    def _crt_pointer(self, t, ev):
+        """With the curved CRT glass, a click lands on the letter you see there: move the event to the
+        matching point of the flat picture before the terminal reads it."""
+        lens = t.chiral_crt.lens
+        if self._crt_on() and lens is not None:
+            ev.x, ev.y = crt.bend_source(ev.x, ev.y, t.get_allocated_width(), t.get_allocated_height(), lens.k)
+        return False
 
     def _draw_background(self, t, cr):
         """Runs before the terminal draws its text: background colour, then the strands."""
@@ -364,7 +388,8 @@ class MainWindow(Gtk.ApplicationWindow):
         if self._bg_frames % 25 == 1 and self.cfg.get('background', 'strands') == 'strands':
             self._update_strand_counts()             # about every 2 seconds
         if (self.cfg.get('background', 'strands') != 'strands'
-                or self.cfg.get('animations', 'normal') == 'off'):
+                or self.cfg.get('animations', 'normal') == 'off'
+                or self._crt_on()):                  # CRT: every redraw runs the whole tube; strands stay still
             return True
         if not self.is_active() and self._bg_frames % 12:
             return True                              # about once a second in the background
@@ -382,6 +407,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if t.chiral_sub is None:
             f = self.cfg['font']
             t.set_font(fonts.desc(f.get('family', 'Monospace'), self._zoomed(f.get('size', 12), t)))
+        t.queue_draw()                       # e.g. the CRT glass took a new curve
 
     def spawn(self, term, role, win, cwd, argv=None, done=None, extra_env=None, env=None):
         argv = argv or self.runtime.shell_argv()
@@ -433,6 +459,8 @@ class MainWindow(Gtk.ApplicationWindow):
         scrollbar slider {{ background-color: {dim}; }}
         .dim-label {{ color: {dim}; opacity: 1; }}
         .chiral-panel {{ background-color: {pane}; color: {fg}; }}
+        .chiral-places {{ border-left: 1px solid {line}; }}
+        .chiral-fav {{ background-image: none; background-color: {hdr}; color: {acc}; border: 1px solid {line}; }}
         .chiral-panel treeview, .chiral-panel list, .chiral-panel row {{ background-color: {pane}; color: {fg}; font-family: "{family}"; }}
         .chiral-panel treeview:selected, .chiral-panel row:selected {{ background-color: {hdr}; color: {acc}; }}
         .chiral-panel label {{ font-family: "{family}"; }}
@@ -673,14 +701,20 @@ class MainWindow(Gtk.ApplicationWindow):
             if t is self.main_term:
                 self.main_font_size = size
 
-    # ---------- terminal columns (Shift+→) ----------
-    def add_column(self, folder=None, team=False):
+    # ---------- terminal splits (Shift+→ adds one, Shift+← closes the last) ----------
+    def add_column(self, folder=None, team=False, side='right'):
+        """A new split at the outer edge of its side. self.columns stays in screen order, left to right."""
         col = Column(self, self.next_sid, folder or self.focused_folder(), team=team)
+        col.side = 'left' if side == 'left' else 'right'
         self.next_sid += 1
-        self.columns.append(col)
         col.slot = Gtk.Box()                       # its share of the width ...
         col.dock = Dock(col.frame)                 # ... drawn in the floating layer, so it can come forward
         self.tiles.pack_start(col.slot, True, True, 0)
+        if col.side == 'left':
+            self.columns.insert(0, col)
+            self.tiles.reorder_child(col.slot, 0)
+        else:
+            self.columns.append(col)
         self.overlay.add_overlay(col.dock)
         self.docks.append((col.slot, col.dock))
         col.slot.connect('size-allocate', lambda *_: self._schedule_follow())
@@ -694,14 +728,26 @@ class MainWindow(Gtk.ApplicationWindow):
         self.aware.update_right()
         return col
 
+    def close_outer_split(self):
+        """Shift+←: close the last split, the one furthest out. With no splits it does nothing; a split
+        running a program stays open (Ctrl+Shift+W still closes it)."""
+        if not self.columns:
+            return
+        col = self.columns[-1]
+        if self.term_busy(col.term):
+            name = self._foreground_name(col.term) or 'a program'
+            self.toast('that split is running %s · finish it, or close it with Ctrl+Shift+W' % name)
+            return
+        self.close_column(col)
+
     def remove_column(self):
-        """Shift+←: close the focused column, or the rightmost one when focus is elsewhere."""
+        """Close the focused split, or the rightmost one when focus is elsewhere."""
         term = self.get_focus()
         col = getattr(term, 'chiral_column', None) if isinstance(term, Vte.Terminal) else None
         if col is None and self.columns:
             col = self.columns[-1]
         if col is None:
-            self.toast('no column to close · Shift+→ adds one')
+            self.toast('no split to close · Shift+→ adds one')
             return
         self.close_column(col)
 
@@ -789,7 +835,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._keep_panels_on_top()
 
     def raise_tree(self):
-        """Ctrl+O: the tree and its previews in front of everything, AI agents included."""
+        """Alt+Shift+←: the tree and its previews in front of everything, AI agents included."""
         self.raise_layer(self.tree_dock)
         for s in self.subs:
             if hasattr(s, 'preview_path'):
@@ -819,6 +865,14 @@ class MainWindow(Gtk.ApplicationWindow):
         focus = self.get_focus()
         term = focus if isinstance(focus, Vte.Terminal) else None
 
+        if self.keysheet_open():                     # Ctrl+H sheet: Esc or Ctrl+H closes, other keys wait
+            if key == Gdk.KEY_Escape or (mods == CTRL and key in (Gdk.KEY_h, Gdk.KEY_H)):
+                self.toggle_keysheet(False)
+            return True
+        if mods == CTRL and key in (Gdk.KEY_h, Gdk.KEY_H):
+            self.toggle_keysheet(True)
+            return True
+
         # inside the tree's preview window: Esc goes back to the tree
         in_sub = term.chiral_sub if term is not None else getattr(focus, 'chiral_sub', None)
         if in_sub is not None and in_sub is self.preview:
@@ -838,14 +892,15 @@ class MainWindow(Gtk.ApplicationWindow):
                         and not term.chiral_keys_first and self.term_busy(term)):
                     return False                      # nano & co. keep Shift+arrows
             if EDGE_KEYS[key] == 'column':
-                self.add_column()                 # every Shift+→ adds another column on the right
-            elif EDGE_KEYS[key] == 'uncolumn':
-                if self.tree.view.has_focus():
-                    self.hide_panel('tree')
-                else:
-                    self.remove_column()          # Shift+← takes one away
+                self.add_column()                 # Shift+→ adds a split on the right ...
+            elif EDGE_KEYS[key] == 'column-left':
+                self.close_outer_split()          # ... and Shift+← closes the outermost one (none: nothing)
             else:
                 self.toggle_panel(EDGE_KEYS[key])
+            return True
+
+        if key in PLACE_KEYS and mods == ALT_SHIFT:  # Alt+Shift+←: folder tree, Alt+Shift+→: places
+            self.toggle_panel(PLACE_KEYS[key])
             return True
 
         if mods == CTRL_SHIFT:
@@ -863,8 +918,11 @@ class MainWindow(Gtk.ApplicationWindow):
             if name == 'e':
                 self.explain_last()
                 return True
-            if name == 'f':
-                self.toggle_panel('tree')
+            if name == 'c' and term:
+                term.copy_clipboard_format(Vte.Format.TEXT)
+                return True
+            if name == 'v' and term:
+                term.paste_clipboard()
                 return True
             if name == 'b' and term is not None and term.chiral_sub and getattr(term.chiral_sub, 'remote', None):
                 term.chiral_sub.remote.buzz()        # ring the person whose terminal this is
@@ -874,19 +932,6 @@ class MainWindow(Gtk.ApplicationWindow):
         if mods == CTRL and key in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab) and owner is not None and owner.tabs is not None:
             imageview.toggle_tab(owner)              # image <-> hex
             return True
-
-        if mods == CTRL and key == Gdk.KEY_o:
-            smart = self.cfg['keys'].get('shift_arrows', 'smart') == 'smart'
-            if term and smart and not term.chiral_keys_first and self.term_busy(term):
-                return False                  # nano's Ctrl+O (save) and friends keep working
-            self.toggle_panel('tree')
-            return True
-            if name == 'c' and term:
-                term.copy_clipboard_format(Vte.Format.TEXT)
-                return True
-            if name == 'v' and term:
-                term.paste_clipboard()
-                return True
 
         if mods == CTRL and key in (Gdk.KEY_Left, Gdk.KEY_Right):
             mode = self.cfg['keys'].get('ctrl_arrows', 'smart')
@@ -901,9 +946,9 @@ class MainWindow(Gtk.ApplicationWindow):
             return True
 
         if (key == Gdk.KEY_Escape and mods == 0 and not isinstance(focus, Gtk.Entry)
-                and (self.panel_open('tree') or self.panel_open('bar'))):
-            self.hide_panel('tree')
-            self.hide_panel('bar')
+                and (self.panel_open('tree') or self.panel_open('bar') or self.panel_open('places'))):
+            for name in ('tree', 'bar', 'places'):
+                self.hide_panel(name)
             return True
 
         # window-bar letters (1-9 t h s) only when the bar was opened with Shift+↓, and only once:
@@ -938,6 +983,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.tree.reveal(self.focused_folder())   # where you are right now, selected
         elif name == 'bar':
             self.bar.rebuild()
+        elif name == 'places':
+            self.places.rebuild(self.focused_folder())
         if by_hover:
             self.hover_open.add(name)
         else:
@@ -952,6 +999,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.tree.focus()
         elif name == 'cmd':
             self.cmd.open()
+        elif name == 'places':
+            self.places.focus()
 
 
     def hide_panel(self, name):
@@ -1029,6 +1078,28 @@ class MainWindow(Gtk.ApplicationWindow):
         self._refresh_bar()
         return sub
 
+    def open_android(self, serial=None):
+        """The phone's screen (scrcpy) in a floating window; its terminal is the log tab."""
+        found = android.devices()
+        if not android.available():
+            self.toast('android screen needs adb and scrcpy installed')
+            return None
+        if not found:
+            self.toast('no android device on adb · plug it in and allow USB debugging')
+            return None
+        serial, model = next(((s, m) for s, m in found if s == serial), found[0])
+        title = 'chiral-scrcpy-%d-%d' % (os.getpid(), self.next_sid)
+        area_w, area_h = self.workspace_size()
+        h = int(area_h * 0.85)
+        sub = self.new_sub('android · %s' % model, argv=android.command(serial, title), focus=False,
+                           geom=(area_w - int(h * 0.5) - 40, 20, int(h * 0.5), h))
+        sub.android_serial = serial
+        sub.meta.hide()                         # the terminal's size is no use here; the title gets the room
+        sub.meta.set_no_show_all(True)
+        imageview.add_tabs(sub, 'screen', android.ScreenView(sub, title), second='log')
+        self.focus_sub(sub)
+        return sub
+
     def new_shell(self, cwd=None):
         sub = self.new_sub('bash', cwd=cwd)
         sub.restore_as = 'shell'            # `restart chiral` brings it back
@@ -1047,22 +1118,53 @@ class MainWindow(Gtk.ApplicationWindow):
         return [self._foreground_name(t) for t in self.all_terminals()
                 if not (t.chiral_sub is not None and t.chiral_sub.agent) and self.term_busy(t)]
 
+    def _restart_folder(self, t):
+        """The folder to reopen a terminal in: where its front program is (a nested bash that did `cd`,
+        a build ...), otherwise where its shell is."""
+        try:
+            front = os.readlink('/proc/%d/cwd' % os.tcgetpgrp(t.get_pty().get_fd()))
+            if os.path.isdir(front):
+                return front
+        except (OSError, AttributeError):
+            pass
+        return self.cwd_of(t)
+
     def restart_state(self):
         """What `restart chiral` needs to bring this window back."""
         subs = []
         for s in self.subs:
             kind = getattr(s, 'agent_kind', None) if s.agent else getattr(s, 'restore_as', None)
             if kind and not s.remote:
-                subs.append({'kind': kind, 'cwd': self.cwd_of(s.term), 'geom': [s.x, s.y, s.w, s.h],
+                subs.append({'kind': kind, 'cwd': self._restart_folder(s.term), 'geom': [s.x, s.y, s.w, s.h],
                              'visible': s.get_visible()})
         return {
-            'cwd': self.cwd_of(self.main_term),
+            'cwd': self._restart_folder(self.main_term),
             'own': {k: self.cfg[k] for k in OWN_KEYS if k in self.cfg},
             'pos': list(self.get_position()), 'size': list(self.get_size()), 'maximized': self.is_maximized(),
-            'columns': [{'folder': c.folder if c.team else self.cwd_of(c.term), 'team': c.team}
+            'desktop': self._desktop(),
+            'columns': [{'folder': c.folder if c.team else self._restart_folder(c.term), 'team': c.team,
+                         'side': getattr(c, 'side', 'right')}
                         for c in self.columns],
             'subs': subs,
         }
+
+    def _desktop(self):
+        """The workspace this window is on (X11), so a restart puts it back there."""
+        try:
+            gi_x11()
+            return self.get_window().get_desktop()
+        except (AttributeError, TypeError, ValueError, ImportError):
+            return None
+
+    def _to_desktop(self, n):
+        def move():
+            try:
+                gi_x11()
+                self.get_window().move_to_desktop(n)
+            except (AttributeError, TypeError, ValueError, ImportError):
+                pass
+            return False
+        GLib.timeout_add(150, move)          # once the window is mapped
 
     def restore_state(self, st):
         own = st.get('own') or {}
@@ -1075,10 +1177,16 @@ class MainWindow(Gtk.ApplicationWindow):
             self.move(*st['pos'])
         if st.get('maximized'):
             self.maximize()
+        if st.get('desktop') is not None:
+            self._to_desktop(st['desktop'])
 
         def fill():                         # once the window has its size, so windows land where they were
+            lefts = [c for c in st.get('columns', []) if c.get('side') == 'left']
+            for c in reversed(lefts):               # each left split goes to the outer edge
+                self.add_column(c.get('folder'), team=c.get('team', False), side='left')
             for c in st.get('columns', []):
-                self.add_column(c.get('folder'), team=c.get('team', False))
+                if c.get('side') != 'left':
+                    self.add_column(c.get('folder'), team=c.get('team', False))
             resumed = set()
             for s in st.get('subs', []):
                 if s['kind'] == 'shell':
@@ -1184,6 +1292,34 @@ class MainWindow(Gtk.ApplicationWindow):
         line = line.rstrip('\n').rstrip()
         return bool(line) and line[-1] in '$#>%'
 
+    def keysheet_open(self):
+        return self.keysheet.get_visible()
+
+    def toggle_keysheet(self, on):
+        if on:
+            for name in ('tree', 'bar', 'places', 'cmd'):
+                self.hide_panel(name)
+            self.keysheet.show()
+            self._keep_panels_on_top()
+            self.keysheet.grab_focus()
+        else:
+            self.keysheet.hide()
+            self._focus_back()
+
+    def go_to_place(self, folder):
+        """Places panel: the terminal you were in goes to `folder`; if a program runs there, a new split opens."""
+        self.hide_panel('places')
+        if not os.path.isdir(folder):
+            self.toast('folder is gone: %s' % folder)
+            return
+        t = self.last_term if self.last_term in self.all_terminals() else self.main_term
+        if self.at_empty_prompt(t):
+            t.feed_child((' cd -- %s\r' % shlex.quote(folder)).encode())   # leading space: not in history
+            t.grab_focus()
+        else:
+            self.add_column(folder)
+            self.toast('a program is running there: opened a new split in %s' % os.path.basename(folder))
+
     def cd_main(self, folder):
         """The tree landed on a folder: the main terminal goes there (only at an empty prompt)."""
         t = self.main_term
@@ -1225,7 +1361,7 @@ class MainWindow(Gtk.ApplicationWindow):
             argv = ['less', '-R', '-M', path]
         sub = self.new_sub('preview · %s%s · esc: back' % (name, '/' if is_dir else ''), argv=argv, cwd=folder,
                            app_mode=not is_dir, extra_env=env, focus=False, geom=geom, image=image, media=media)
-        sub.term.chiral_keys_first = True    # a quick look: Ctrl+O, Shift/Ctrl+arrows always reach Chiral
+        sub.term.chiral_keys_first = True    # a quick look: Shift/Ctrl+arrows always reach Chiral
         sub.preview_path = path
         self._add_lock(sub)
         self.preview = sub
@@ -1629,6 +1765,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _poll_events(self):
         events = self.runtime.read_events()
         for win_id, status, cwd, command in events:
+            places.visit(cwd)                       # Alt+Shift+→ lists the folders you were in
             if win_id == 0 and os.path.isdir(cwd):
                 self.cwd = cwd
             for s in self.subs:
@@ -1660,9 +1797,14 @@ class MainWindow(Gtk.ApplicationWindow):
             ('AI agent: codex', lambda: self.new_agent('codex')),
             ('AI agent: local (ollama)', lambda: self.new_agent('local')),
             ('new terminal window', self.new_shell),
-            ('new terminal column (Shift+→)', self.add_column),
-            ('file tree (Ctrl+Shift+F)', lambda: self.show_panel('tree')),
-            ('close a terminal column (Shift+←)', self.remove_column),
+            ('new split on the right (Shift+→)', self.add_column),
+            ('new split on the left', lambda: self.add_column(side='left')),
+            ('close the last split (Shift+←)', self.close_outer_split),
+            ('close a split (Ctrl+Shift+W)', self.remove_column),
+            ('file tree (Alt+Shift+←)', lambda: self.show_panel('tree')),
+            ('places: favorites and recent folders (Alt+Shift+→)', lambda: self.show_panel('places')),
+            ('keyboard shortcuts (Ctrl+H)', lambda: self.toggle_keysheet(True)),
+            ('android screen (scrcpy, phone on adb)', self.open_android),
             ('windows', lambda: self.show_panel('bar')),
             ('explain last failure (AI agent)', self.explain_last),
             ('settings', self.open_settings),
@@ -1692,12 +1834,16 @@ class MainWindow(Gtk.ApplicationWindow):
         ring = []
         if self.panel_open('tree'):
             ring.append(('tree', 'file tree'))
+        for c in self.columns:
+            if getattr(c, 'side', 'right') == 'left':
+                ring.append((c.term, 'split %d' % c.number()))
         ring.append((self.main_term, 'main terminal'))
         for s in self.subs:
             if s.get_visible():
                 ring.append((s.focus_widget(), '%d  %s' % (self.sub_number(s), s.title)))
         for c in self.columns:
-            ring.append((c.term, 'column %d' % c.number()))
+            if getattr(c, 'side', 'right') != 'left':
+                ring.append((c.term, 'split %d' % c.number()))
         return ring
 
     def cycle_focus(self, step):
