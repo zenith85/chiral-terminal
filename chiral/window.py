@@ -23,11 +23,11 @@ import time
 
 from gi.repository import GLib, Gdk, Gio, Gtk, Vte
 
-from . import config, crt, fonts, shell, themes
+from . import config, crt, fonts, shell, strands, themes
 from .bars import CommandBar, Toast, WindowBar
 from .awareness import AwarenessBar
 from .agents import AgentManager
-from . import android, imageview, keysheet, mediaview, places
+from . import android, embed, imageview, keysheet, mediaview, places, tabs
 from .session import RemoteView, ShareServer
 from .side import Column
 from .strands import StrandField
@@ -51,6 +51,7 @@ CTRL = Gdk.ModifierType.CONTROL_MASK
 ALT_SHIFT = Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.MOD1_MASK
 CONTEXT_ENTRIES = 12
 BG_FRAME_MS = 80            # strands background: ~12 frames a second
+CRT_STRAND_EVERY = 3        # ... on CRT themes every 3rd: 4 frames a second (the tube picture is reused)
 _seeds = itertools.count(7)
 CONTEXT_LINES = 60
 
@@ -146,7 +147,20 @@ def is_binary(path):
     return False
 
 
-OWN_KEYS = ('theme', 'accent')        # settings each window keeps for itself
+OWN_KEYS = ('theme', 'accent', 'opacity')   # settings each window (and each tab) keeps for itself
+
+# What one tab owns. The window works on the current tab's set through its own attributes
+# (self.main_term, self.subs, self.cfg ...); switching tabs stores them in the old Tab and loads the new one.
+TAB_ATTRS = ('cfg', 'theme', 'accent', 'cwd', 'subs', 'focused_sub', 'last_term', 'main_term', 'main_frame',
+             'tiles', 'columns', 'active_tile', 'main_font_size', 'preview')
+
+
+class Tab:
+    """One instance inside the window: its terminals, splits, floating windows, folder and settings."""
+
+    def __init__(self):
+        self.name = ''
+        self.dirty = True                 # its thumbnail needs drawing again
 
 
 def scope_css(css, cls):
@@ -203,18 +217,17 @@ class MainWindow(Gtk.ApplicationWindow):
         # the floating layer covers everything below the top bar: tree, main terminal and all columns,
         # so sub-terminals and AI agent windows float above all of them
         self.overlay = Gtk.Overlay()
-        outer.pack_end(self.overlay, True, True, 0)
+        self.body = Gtk.Box()                        # the tab strip (a thumbnail per window) beside the overlay
+        outer.pack_end(self.body, True, True, 0)
+        self.body.pack_start(self.overlay, True, True, 0)
         root = Gtk.Box()
         self.overlay.add(root)
-        self.tiles = Gtk.Box(homogeneous=True)       # main terminal + columns, equal widths
-        root.pack_start(self.tiles, True, True, 0)
-        self.columns = []
-
-        self.main_term = self.make_terminal()
-        self.main_term.chiral_is_app = False
-        self.main_term.connect('child-exited', lambda *_: self.close())
-        self.main_frame = framed(self.main_term)
-        self.tiles.pack_start(self.main_frame, True, True, 0)
+        self.tab_stack = Gtk.Stack()                 # one page per tab: its main terminal + columns
+        root.pack_start(self.tab_stack, True, True, 0)
+        self.tab = Tab()
+        self.tabs = [self.tab]
+        self._tab_close_asked = 0
+        self._build_tab()
 
         # hidden edges
         self.tree = FileTree(self)
@@ -231,6 +244,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.places = places.PlacesPanel(self)    # Alt+Shift+→: favorites and recent folders, on the right
         self.keysheet = keysheet.KeySheet(self)   # Ctrl+H: drawings of every key
         self.keysheet.set_no_show_all(True)
+        self.tab_strip = tabs.TabStrip(self)
+        self.tab_strip.set_no_show_all(True)       # apply_config shows it on the chosen side
+        self.body.pack_start(self.tab_strip, False, False, 0)
         outer.pack_start(self.aware, False, False, 0)
         self.revealers = {
             'tree': self._revealer(self.tree_slot, Gtk.RevealerTransitionType.SLIDE_RIGHT, Gtk.Align.START, Gtk.Align.FILL),
@@ -266,11 +282,153 @@ class MainWindow(Gtk.ApplicationWindow):
         self.aware.follow(cwd)
         GLib.timeout_add(400, self._poll_events)
         GLib.timeout_add(BG_FRAME_MS, self._bg_tick)
-        self.main_frame.connect('size-allocate', lambda *_: self._schedule_main_fit())
 
         monitor_file = Gio.File.new_for_path(config.CONFIG_PATH)
         self.cfg_monitor = monitor_file.monitor_file(Gio.FileMonitorFlags.NONE, None)
         self.cfg_monitor.connect('changed', self._on_config_changed)
+
+    # ---------- tabs: several instances in one window ----------
+    def _build_tab(self):
+        """The current tab's main terminal and its tiles page (columns join it later)."""
+        tab = self.tab
+        self.tiles = Gtk.Box(homogeneous=True)       # main terminal + columns, equal widths
+        self.columns = []
+        self.main_term = self.make_terminal()
+        self.main_term.chiral_is_app = False
+        self.main_term.connect('child-exited', lambda *_: self.close_tab(tab, ask=False))
+        self.main_frame = framed(self.main_term)
+        self.tiles.pack_start(self.main_frame, True, True, 0)
+        self.main_frame.connect('size-allocate', lambda *_: self.tab is tab and self._schedule_main_fit())
+        self.tiles.show_all()
+        self.tab_stack.add(self.tiles)
+
+    def _stash(self):
+        for a in TAB_ATTRS:
+            setattr(self.tab, a, getattr(self, a))
+
+    def _load(self, tab):
+        for a in TAB_ATTRS:
+            setattr(self, a, getattr(tab, a))
+        self.tab = tab
+
+    def tab_value(self, tab, attr):
+        """An attribute of any tab: the current one lives on the window itself."""
+        return getattr(self if tab is self.tab else tab, attr)
+
+    def _in_tab(self, tab, fn):
+        """Run fn with tab's set loaded, without showing it."""
+        if tab is self.tab:
+            return fn()
+        cur = self.tab
+        self._stash()
+        self._load(tab)
+        try:
+            return fn()
+        finally:
+            self._stash()
+            self._load(cur)
+
+    def _tab_of(self, test):
+        return next((t for t in self.tabs if t is not self.tab and test(t)), None)
+
+    def _leave_tab(self):
+        self._stash()
+        for s in self.subs:
+            s.set_child_visible(False)
+
+    def _enter_tab(self):
+        self.tab_stack.set_visible_child(self.tiles)
+        for s in self.subs:
+            s.set_child_visible(True)
+        self.apply_config()
+        self._schedule_follow()             # the old tab's splits hide, this one's come back
+        self._schedule_main_fit()
+        self.aware.cwd = None               # show this tab's folder (and name it)
+        self.aware.follow(self.cwd_of(self.last_term or self.main_term) or self.cwd)
+        self._refresh_bar()
+        self.update_title()
+        self.tab.dirty = True
+        self.tab_strip.area.queue_draw()
+
+    def new_tab(self, cwd=None):
+        """A new tab: a fresh instance in this window, with the saved settings, in cwd (or where you are)."""
+        cwd = cwd or self.focused_folder() or os.path.expanduser('~')
+        if not os.path.isdir(cwd):
+            cwd = os.path.expanduser('~')
+        self._leave_tab()
+        tab = Tab()
+        self.tabs.append(tab)
+        self.tab = tab
+        self.cfg = copy.deepcopy(self.app.cfg)
+        self.theme, self.accent = themes.get(self.cfg)
+        self.cwd = cwd
+        self.subs, self.focused_sub, self.last_term, self.active_tile = [], None, None, None
+        self.main_font_size, self.preview = None, None
+        self._build_tab()
+        self._enter_tab()
+        self.spawn(self.main_term, role='main', win=0, cwd=cwd)
+        self.last_term = self.main_term
+        self.main_term.grab_focus()
+        return tab
+
+    def switch_tab(self, tab):
+        if tab is self.tab or tab not in self.tabs:
+            return
+        self._leave_tab()
+        self._load(tab)
+        self._enter_tab()
+        self._focus_back()
+
+    def step_tab(self, step):
+        if len(self.tabs) > 1:
+            self.switch_tab(self.tabs[(self.tabs.index(self.tab) + step) % len(self.tabs)])
+
+    def close_tab(self, tab, ask=True):
+        """Close a tab and everything in it. The last tab closes the window."""
+        if tab not in self.tabs or self.in_destruction():
+            return
+        if len(self.tabs) == 1:
+            self.close()
+            return
+        if ask:
+            busy = self._in_tab(tab, lambda: sorted({self._foreground_name(t) or 'a program'
+                                                     for t in self.all_terminals() if self.term_busy(t)}))
+            now = time.monotonic()
+            if busy and now - self._tab_close_asked > 5:
+                self._tab_close_asked = now
+                self.toast('that tab runs %s · close it again within 5 s to go ahead' % ', '.join(busy[:3]))
+                return
+        was_current = tab is self.tab
+
+        def empty():
+            for s in list(self.subs):
+                self.close_sub(s, refocus=False)
+            for c in list(self.columns):
+                self.close_column(c)
+        self._in_tab(tab, empty)
+        i = self.tabs.index(tab)
+        self.tabs.remove(tab)
+        tiles = self.tab_value(tab, 'tiles')
+        if was_current:
+            self._load(self.tabs[min(i, len(self.tabs) - 1)])
+            self._enter_tab()
+            self._focus_back()
+        tiles.destroy()                     # its terminals go with it (their shells get a hangup)
+        tabs.forget(tab)
+        self.update_title()
+        self.tab_strip.area.queue_draw()
+
+    def set_tab_name(self, name):
+        self.tab.name = name
+        self.update_title()
+
+    def update_title(self):
+        """The window's name mixes every tab's project: "Chiral [api · web · notes]"."""
+        names = []
+        for t in self.tabs:
+            if t.name and t.name not in names:
+                names.append(t.name)
+        self.set_title('Chiral [%s]' % ' · '.join(names) if names else 'Chiral Terminal')
 
     # ---------- building blocks ----------
     def _revealer(self, child, transition, halign, valign):
@@ -304,16 +462,27 @@ class MainWindow(Gtk.ApplicationWindow):
         t.chiral_font = None
         t.chiral_zoom = 0             # main / Claude: points added to the configured size
         t.chiral_scroll = 0.0
+        t.chiral_tab = self.tab
+        t.connect('contents-changed', lambda *_: setattr(t.chiral_tab, 'dirty', True))
         t.connect('scroll-event', self._on_scroll)
         t.chiral_field = StrandField(next(_seeds))
         t.set_clear_background(False)      # we paint the background (and the strands) ourselves
-        t.chiral_crt = crt.Phosphor(t, self._crt_animates, lambda: self.cfg.get('crt_bend', crt.BEND))
+        t.chiral_crt = crt.Phosphor(t, self._crt_animates, lambda: self.cfg.get('crt_bend', crt.BEND),
+                                    over=lambda cr, w, h: self._draw_strands(t, cr, w, h),
+                                    look=lambda: self._gpu_look(t), use_gpu=lambda: bool(self.cfg.get('gpu', True)))
         t.connect('draw', self._draw_crt)  # first: the CRT theme shows the terminal through its phosphor
         for sig in ('button-press-event', 'button-release-event', 'motion-notify-event'):
             t.connect(sig, self._crt_pointer)  # ... and the mouse goes through its curved glass
         t.connect('draw', self._draw_background)
         self._style_terminal(t)
         return t
+
+    def place_tab_strip(self):
+        side = self.cfg.get('tab_panel', 'right')
+        self.tab_strip.set_visible(side in ('left', 'right'))
+        self.body.reorder_child(self.tab_strip, 0 if side == 'left' else 1)
+        self.tab.dirty = True
+        self.tab_strip.area.queue_draw()
 
     def _crt_on(self):
         return bool(getattr(self, 'theme', {}).get('crt'))
@@ -329,9 +498,9 @@ class MainWindow(Gtk.ApplicationWindow):
     def _crt_pointer(self, t, ev):
         """With the curved CRT glass, a click lands on the letter you see there: move the event to the
         matching point of the flat picture before the terminal reads it."""
-        lens = t.chiral_crt.lens
-        if self._crt_on() and lens is not None:
-            ev.x, ev.y = crt.bend_source(ev.x, ev.y, t.get_allocated_width(), t.get_allocated_height(), lens.k)
+        k = t.chiral_crt.k
+        if self._crt_on() and k:
+            ev.x, ev.y = crt.bend_source(ev.x, ev.y, t.get_allocated_width(), t.get_allocated_height(), k)
         return False
 
     def _draw_background(self, t, cr):
@@ -340,10 +509,50 @@ class MainWindow(Gtk.ApplicationWindow):
         bg, fg = _rgba(th['bg']), _rgba(th['fg'])
         cr.set_source_rgb(bg.red, bg.green, bg.blue)
         cr.paint()
-        if self.cfg.get('background', 'strands') == 'strands':
-            t.chiral_field.draw(cr, t.get_allocated_width(), t.get_allocated_height(),
-                               time.monotonic() - self._bg_t0, (fg.red, fg.green, fg.blue))
+        if not self._crt_on():                       # CRT: the tube draws them on top of its picture
+            self._draw_strands(t, cr, t.get_allocated_width(), t.get_allocated_height())
         return False
+
+    def _gpu_look(self, t):
+        """What the GPU's tube shader needs besides the picture: colours, and the strands with full sway."""
+        th = self.theme
+        fg, bg = _rgba(th['fg']), _rgba(th['bg'])
+        now = time.monotonic() - self._bg_t0
+        on = self.cfg.get('background', 'strands') == 'strands'
+        return {'bg': (bg.red, bg.green, bg.blue), 'fg': (fg.red, fg.green, fg.blue), 't': now,
+                'strength': self._strand_strength(), 'alpha': strands.ALPHA, 'knot_alpha': strands.KNOT_ALPHA,
+                'strands': t.chiral_field.gpu_params(now) if on else []}
+
+    def _draw_strands(self, t, cr, w, h):
+        if self.cfg.get('background', 'strands') != 'strands':
+            return
+        fg = _rgba(self.theme['fg'])
+        crt_on = self._crt_on()
+        t.chiral_field.draw(cr, w, h, time.monotonic() - self._bg_t0, (fg.red, fg.green, fg.blue),
+                            self._strand_strength() * (0.6 if crt_on else 1.0), simple=crt_on)
+
+    def _strand_strength(self):
+        try:
+            return max(0.0, min(100.0, float(self.cfg.get('strands_strength', 50)))) / 20.0
+        except (TypeError, ValueError):
+            return 2.5
+
+    def window_opacity(self):
+        """This window's opacity in % (30 = see-through, 100 = solid)."""
+        try:
+            return int(max(30, min(100, float(self.cfg.get('opacity', 100)))))
+        except (TypeError, ValueError):
+            return 100
+
+    def set_window_opacity(self, pct, save=True):
+        """The top bar slider: only this window changes; new windows start from the last value."""
+        self.cfg['opacity'] = int(pct)
+        self.set_opacity(self.window_opacity() / 100.0)
+        if save:
+            try:
+                config.set_top_level_raw('opacity', str(self.window_opacity()))
+            except OSError as e:
+                self.toast('could not save: %s' % e)
 
     @staticmethod
     def _count_entries(folder, limit=2000):
@@ -388,13 +597,19 @@ class MainWindow(Gtk.ApplicationWindow):
         if self._bg_frames % 25 == 1 and self.cfg.get('background', 'strands') == 'strands':
             self._update_strand_counts()             # about every 2 seconds
         if (self.cfg.get('background', 'strands') != 'strands'
-                or self.cfg.get('animations', 'normal') == 'off'
-                or self._crt_on()):                  # CRT: every redraw runs the whole tube; strands stay still
+                or self.cfg.get('animations', 'normal') == 'off'):
             return True
-        if not self.is_active() and self._bg_frames % 12:
-            return True                              # about once a second in the background
+        crt_on = self._crt_on()
+        on_gpu = crt_on and self.main_term.chiral_crt.on_gpu()
+        if crt_on and not on_gpu:   # CRT on the CPU: a calm sway at 4 frames a second over the kept tube picture,
+            if not self.is_active() or self._bg_frames % CRT_STRAND_EVERY:   # and only in the window in use
+                return True
+        elif not self.is_active() and self._bg_frames % 12:
+            return True                              # about once a second in the background (GPU or no CRT)
         for t in self.all_terminals():
             if t.get_mapped():
+                if crt_on:
+                    t.chiral_crt.strands_only = True     # the text picture is reused, only the strands move
                 t.queue_draw()
         return True
 
@@ -427,8 +642,12 @@ class MainWindow(Gtk.ApplicationWindow):
     # ---------- settings ----------
     def apply_config(self):
         self.theme, self.accent = themes.get(self.cfg)
+        self.set_opacity(self.window_opacity() / 100.0)
         if getattr(self, 'aware', None):
             self.aware.update_hidden()
+            self.aware.update_opacity()
+        if getattr(self, 'tab_strip', None):
+            self.place_tab_strip()
         th, acc = self.theme, self.accent
         family = self.cfg['font'].get('family', 'Monospace')
         # base look for this window's ordinary widgets. GTK's light/dark switch is shared by every
@@ -753,6 +972,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def close_column(self, col):
         if col not in self.columns:
+            other = self._tab_of(lambda t: col in t.columns)
+            if other:
+                self._in_tab(other, lambda: self.close_column(col))
             return
         i = self.columns.index(col)
         had_focus = col.term.has_focus()
@@ -803,6 +1025,13 @@ class MainWindow(Gtk.ApplicationWindow):
             self._mark_focused(widget.chiral_sub)     # the picture in an image window
         else:
             self._mark_focused(None)        # file tree or command bar: no terminal border is lit
+        self._see_through(isinstance(widget, Vte.Terminal) and widget.chiral_sub is None)
+
+    def _see_through(self, on):
+        """Typing in the main terminal (or a column): the floating windows fade so you see the text under them."""
+        pct = max(10, min(100, int(self.cfg.get('see_through', 30)))) if on else 100
+        for s in self.subs:
+            s.fade_to(pct / 100.0)
 
     def _mark_focused(self, sub):
         self.focused_sub = sub
@@ -901,6 +1130,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
         if key in PLACE_KEYS and mods == ALT_SHIFT:  # Alt+Shift+←: folder tree, Alt+Shift+→: places
             self.toggle_panel(PLACE_KEYS[key])
+            return True
+
+        if mods == CTRL and key in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
+            self.step_tab(-1 if key == Gdk.KEY_Page_Up else 1)
             return True
 
         if mods == CTRL_SHIFT:
@@ -1130,7 +1363,22 @@ class MainWindow(Gtk.ApplicationWindow):
         return self.cwd_of(t)
 
     def restart_state(self):
-        """What `restart chiral` needs to bring this window back."""
+        """What `restart chiral` needs to bring this window back: the window, then every tab."""
+        cur = self.tab
+        self._stash()
+        states = []
+        for t in self.tabs:
+            self._load(t)
+            states.append(self._tab_state())
+        self._load(cur)
+        st = dict(states[0])                   # the first tab at the top level, as before tabs
+        st.update({'pos': list(self.get_position()), 'size': list(self.get_size()),
+                   'maximized': self.is_maximized(), 'desktop': self._desktop(),
+                   'tabs': states, 'active': self.tabs.index(cur)})
+        return st
+
+    def _tab_state(self):
+        """The current tab: its folder, own settings, splits and floating windows."""
         subs = []
         for s in self.subs:
             kind = getattr(s, 'agent_kind', None) if s.agent else getattr(s, 'restore_as', None)
@@ -1140,8 +1388,6 @@ class MainWindow(Gtk.ApplicationWindow):
         return {
             'cwd': self._restart_folder(self.main_term),
             'own': {k: self.cfg[k] for k in OWN_KEYS if k in self.cfg},
-            'pos': list(self.get_position()), 'size': list(self.get_size()), 'maximized': self.is_maximized(),
-            'desktop': self._desktop(),
             'columns': [{'folder': c.folder if c.team else self._restart_folder(c.term), 'team': c.team,
                          'side': getattr(c, 'side', 'right')}
                         for c in self.columns],
@@ -1181,6 +1427,21 @@ class MainWindow(Gtk.ApplicationWindow):
             self._to_desktop(st['desktop'])
 
         def fill():                         # once the window has its size, so windows land where they were
+            for i, ts in enumerate(st.get('tabs') or [st]):
+                if i:
+                    self.new_tab(ts.get('cwd'))
+                    if ts.get('own'):
+                        self.cfg.update(ts['own'])
+                        self.apply_config()
+                fill_tab(ts)
+            tabs_now = self.tabs
+            active = st.get('active', 0)
+            if isinstance(active, int) and 0 <= active < len(tabs_now):
+                self.switch_tab(tabs_now[active])
+            self._focus_back()
+            return False
+
+        def fill_tab(st):
             lefts = [c for c in st.get('columns', []) if c.get('side') == 'left']
             for c in reversed(lefts):               # each left split goes to the outer edge
                 self.add_column(c.get('folder'), team=c.get('team', False), side='left')
@@ -1198,8 +1459,6 @@ class MainWindow(Gtk.ApplicationWindow):
                     sub.place(*s['geom'])
                 if not s.get('visible', True):
                     self.hide_sub(sub)
-            self.main_term.grab_focus()
-            return False
         GLib.timeout_add(300, fill)
 
     def _accept_drops(self, sub):
@@ -1235,7 +1494,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def focus_sub(self, sub, grab=True):
         if sub not in self.subs:
-            return
+            other = self._tab_of(lambda t: sub in t.subs)
+            if other is None:
+                return
+            self.switch_tab(other)              # an agent chip or the window bar: go to its tab
         self.overlay.reorder_overlay(sub, -1)
         self._keep_panels_on_top()
         self._mark_focused(sub)
@@ -1257,6 +1519,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def close_sub(self, sub, status=0, refocus=True):
         if sub not in self.subs:
+            other = self._tab_of(lambda t: sub in t.subs)
+            if other:
+                self._in_tab(other, lambda: self.close_sub(sub, status, refocus=False))
             return
         self.subs.remove(sub)
         self.agents.forget(sub)
@@ -1587,7 +1852,22 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def popout(self, argv, cwd, on_exit=None):
         title = ' '.join(os.path.basename(a) if i == 0 or '/' in a else a for i, a in enumerate(argv))[:60]
+        if os.path.basename(argv[0]) in self.cfg.get('embed', []):
+            return self.open_embedded(title, argv, cwd, on_exit)
         self.new_sub(title, argv=argv, cwd=cwd, app_mode=True, on_exit=on_exit)
+
+    def open_embedded(self, title, argv, cwd, on_exit=None):
+        """A window program (gitk) inside a floating window; its terminal output is the log tab.
+        When the program quits, the floating window closes."""
+        area_w, area_h = self.workspace_size()
+        w, h = int(area_w * 0.7), int(area_h * 0.75)
+        sub = self.new_sub(title, argv=['/bin/bash', '-c', 'exec "$@"', title] + list(argv), cwd=cwd,
+                           on_exit=on_exit, focus=False, geom=((area_w - w) // 2, (area_h - h) // 4, w, h))
+        sub.meta.hide()
+        sub.meta.set_no_show_all(True)
+        imageview.add_tabs(sub, 'window', embed.Embedded(sub, what=os.path.basename(argv[0])), second='log')
+        self.focus_sub(sub)
+        return sub
 
     def nautilus(self, path):
         path = os.path.abspath(path)

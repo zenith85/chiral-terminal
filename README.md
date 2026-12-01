@@ -62,7 +62,39 @@ While an Android phone is connected over adb (USB debugging on), the top bar sho
 next to N NC H. Click it (or Shift+↑ → "android screen") and the phone's screen opens in a floating
 window, sized to the phone. The mouse drives the phone; point at its screen to type into it. The
 **log** tab is scrcpy's own output. Closing the window stops scrcpy. With several phones, the chip
-asks which one. Needs `adb` and `scrcpy`, on X11.
+asks which one. Needs `adb` and `scrcpy`, on X11. When the pointer leaves the phone's screen, the
+keyboard comes back to Chiral (so Ctrl+Shift+W closes it).
+
+## Window programs inside Chiral
+
+Typing `gitk` in a Chiral terminal opens gitk inside a floating window instead of on its own; its
+**log** tab is its terminal output, and quitting gitk closes the window. The `embed` setting lists the
+programs that open this way (X11).
+
+## Transparency and strands
+
+On CRT themes the picture tube runs on the graphics card (OpenGL, through EGL; nothing to install):
+the terminal draws its text only when it changes, and the GPU does the phosphor fade, the curved glass,
+the glow, scanlines, vignette and the moving strands behind the text. Without a usable GPU, or with
+`gpu = false` (Settings → Appearance → CRT), the CPU draws it, with a calmer sway.
+
+The **◐** slider in the top bar makes the window see-through (30–100%), for that window only; a restart
+keeps it. Settings → Appearance → **Strand brightness** sets how visible the strands behind the text are
+(`strands_strength`, 10–100; one strand per folder and file where you are).
+
+Click the main terminal and the floating windows fade (to 30%) so you can see what you type under them;
+click one and it is solid again. Settings → Appearance → **Floating windows while you type** sets how
+faint (`see_through`, 10–100; 100 keeps them solid). Embedded program windows (gitk, the phone) stay solid.
+
+**Tabs.** A fixed strip on the right holds the window's tabs. Each tab is its own instance inside the
+one window: its own terminal, splits, floating windows, agents, folder and colours (theme, accent and
+transparency in Settings apply to the tab you are in). Every tab shows as a live thumbnail, in its own
+colours; click one to switch. The **+** tile under them opens a new tab in the folder you are in. Hover a
+thumbnail for its **×** (or middle-click it) to close that tab; typing `exit` in a tab's main terminal
+closes it too, and the last tab closes the window. **Ctrl+PageUp / Ctrl+PageDown** step through the tabs.
+The window's title mixes every tab's folder: `Chiral [api · web · notes]`. Restart chiral brings every tab
+back. Settings → Appearance → **Tabs** puts the strip on the left or hides it
+(`tab_panel = "right"`, `"left"` or `"off"`).
 
 ## Team sessions
 

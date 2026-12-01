@@ -173,6 +173,22 @@ class AwarenessBar(Gtk.EventBox):
         self.row.pack_end(self.right, False, False, 0)
         self.agent_chips = AgentChips(win)          # Claude · Codex · Local, with usage orbs
         self.row.pack_end(self.agent_chips, False, False, 6)
+        # ◐ = this window's transparency (30% see-through .. solid); the wheel works on it too
+        self.opacity_box = Gtk.Box(spacing=2)
+        self.opacity_box.set_tooltip_text('window transparency · drag or scroll · this window only')
+        icon = Gtk.Label(label='◐')
+        icon.get_style_context().add_class('chiral-dim')
+        self.opacity_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 30, 100, 5)
+        self.opacity_scale.set_draw_value(False)
+        self.opacity_scale.set_size_request(80, -1)
+        self.opacity_scale.set_can_focus(False)
+        self.opacity_scale.set_valign(Gtk.Align.CENTER)
+        self.opacity_scale.set_value(win.window_opacity())
+        self._opacity_save = 0
+        self.opacity_scale.connect('value-changed', self._opacity_moved)
+        self.opacity_box.pack_start(icon, False, False, 0)
+        self.opacity_box.pack_start(self.opacity_scale, False, False, 0)
+        self.row.pack_end(self.opacity_box, False, False, 6)
         # H = the tree (Alt+Shift+←) shows hidden files (dotfiles)
         self.hidden_btn = self._chip('H', '', lambda *_: self.toggle_hidden())
         self.row.pack_end(self.hidden_btn, False, False, 0)
@@ -193,6 +209,23 @@ class AwarenessBar(Gtk.EventBox):
         self.nc_popover = None
         self.update_share()
         GLib.timeout_add_seconds(REFRESH_S, self._tick)
+
+    def _opacity_moved(self, scale):
+        """The window follows the slider at once; the value is saved when it stops moving."""
+        pct = int(round(scale.get_value()))
+        self.win.set_window_opacity(pct, save=False)
+        if self._opacity_save:
+            GLib.source_remove(self._opacity_save)
+
+        def save():
+            self._opacity_save = 0
+            self.win.set_window_opacity(pct)
+            return False
+        self._opacity_save = GLib.timeout_add(400, save)
+
+    def update_opacity(self):
+        if int(round(self.opacity_scale.get_value())) != self.win.window_opacity():
+            self.opacity_scale.set_value(self.win.window_opacity())
 
     @staticmethod
     def _reveal(button):
@@ -365,7 +398,7 @@ class AwarenessBar(Gtk.EventBox):
             self.refresh()
             # the window's name says which project it is in: "Chiral [myproject]"
             name = '~' if cwd == os.path.expanduser('~') else (os.path.basename(cwd.rstrip('/')) or '/')
-            self.win.set_title('Chiral [%s]' % name)
+            self.win.set_tab_name(name)     # the window's title mixes every tab's name
 
     def refresh(self):
         if not self.cwd:

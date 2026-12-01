@@ -356,6 +356,8 @@ class SettingsWindow(Gtk.Window):
                 page.pack_start(note, False, False, 0)
                 self._row(page, 'Glass curve', self._slider('crt_bend', 0, 20, 7, lambda v: 'flat' if not v else '%d%%' % v),
                           'How much the picture bends, like the curved glass of an old TV. 0 is flat.')
+                self._row(page, 'Draw on the graphics card', self._switch('gpu', True),
+                          'The tube (glow, glass, scanlines) and the strands run on the GPU. Off: on the CPU.')
             for title, hint, keep in sections:
                 if title:
                     head = Gtk.Label(xalign=0)
@@ -406,8 +408,15 @@ class SettingsWindow(Gtk.Window):
         self._heading(box, 'Motion')
         self._row(box, 'Moving strands behind the text', self._switch_value('background', 'strands', 'off'),
                   'Faint strands stretching from top to bottom, like a chiral network.')
+        self._row(box, 'Strand brightness', self._slider('strands_strength', 10, 100, 50, lambda v: '%d%%' % v),
+                  'How visible the strands are. One strand for each folder (thick) and file (thin) where you are.')
+        self._row(box, 'Floating windows while you type', self._slider('see_through', 10, 100, 30, lambda v: '%d%%' % v),
+                  'Click the main terminal and the floating windows fade to this, so you see what you type under them. '
+                  'Click one to bring it back. 100% keeps them solid.')
         self._row(box, 'Animations', self._combo('animations', [('normal', 'Normal'), ('fast', 'Fast'), ('off', 'Off')], 'normal'),
                   'Panels sliding in, the strands and the logo glitch. Off keeps everything still.')
+        self._row(box, 'Tabs', self._combo('tab_panel', [('right', 'Right'), ('left', 'Left'), ('off', 'Off')], 'right'),
+                  'A live thumbnail of every tab in this window, in its own colours. Click one to switch; + opens a new tab.')
 
     def _switch_value(self, path, on_value, off_value):
         sw = Gtk.Switch()

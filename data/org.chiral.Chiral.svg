@@ -1,24 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <!-- Chiral: a frame with four hidden edges (files, windows, command bar, Claude) and a spark inside -->
+  <!-- Chiral Terminal: two hooks, the same shape turned half a turn (a chiral pair), around a ">_" prompt -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2a2f55"/>
-      <stop offset="1" stop-color="#11142a"/>
+      <stop offset="0" stop-color="#1c2230"/>
+      <stop offset="1" stop-color="#0b0e14"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#ffd48a" stop-opacity="0.95"/>
-      <stop offset="0.45" stop-color="#e8ae55" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#e8ae55" stop-opacity="0"/>
-    </radialGradient>
   </defs>
-  <rect x="12" y="12" width="232" height="232" rx="58" fill="url(#bg)"/>
-  <rect x="12.5" y="12.5" width="231" height="231" rx="57.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
-  <!-- the four edges -->
-  <rect x="88"  y="40"  width="80" height="14" rx="7" fill="#e8ae55"/>   <!-- top: command bar -->
-  <rect x="40"  y="88"  width="14" height="80" rx="7" fill="#6cc3ae"/>   <!-- left: file tree -->
-  <rect x="88"  y="202" width="80" height="14" rx="7" fill="#7fa8e0"/>   <!-- bottom: windows -->
-  <rect x="202" y="88"  width="14" height="80" rx="7" fill="#e27d6f"/>   <!-- right: Claude -->
-  <!-- the spark -->
-  <circle cx="128" cy="128" r="54" fill="url(#glow)"/>
-  <path d="M128 84 C133 116 140 123 172 128 C140 133 133 140 128 172 C123 140 116 133 84 128 C116 123 123 116 128 84 Z" fill="#fff4dc"/>
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="url(#bg)"/>
+  <rect x="12.5" y="12.5" width="231" height="231" rx="51.5" fill="none" stroke="#4cf4c3" stroke-opacity="0.18"/>
+  <polygon points="106.5,53.0 169.6,53.0 141.5,84.8 114.5,84.8 75.8,128.0 104.0,164.8 66.2,164.8 38.0,128.0" fill="#4cf4c3"/>
+  <polygon points="149.4,203.0 86.4,203.0 114.5,171.2 141.5,171.2 180.2,128.0 152.0,91.2 189.8,91.2 218.0,128.0" fill="#4cf4c3"/>
+  <polyline points="102.5,113.0 134.0,130.2 102.5,147.5" fill="none" stroke="#eef5f4" stroke-width="10.2" stroke-linejoin="miter"/>
+  <rect x="128.0" y="152.8" width="25.5" height="9.8" fill="#eef5f4"/>
 </svg>

@@ -1,20 +1,108 @@
-"""The innospaceone mark and the word NuERA, small, with an occasional glitch.
+"""The Chiral Terminal logo, small, in the top bar, with an occasional glitch.
 
-The mark: a square outline with a dot in its top-left corner, broken at the bottom-right where a
-bold serif "1" breaks out of the frame. Every few seconds a short burst plays: color-split copies,
-shifted horizontal slices and a flicker of swapped letters. With animations = "off" it stays still.
+The mark: two hooked chevrons, the same shape turned half a turn (a chiral pair), around a ">_" prompt.
+The word CHIRAL is drawn as blocky shapes, not a font, so it looks the same everywhere. The mark is the
+brand cyan; CRT themes draw it in their own phosphor colour. Every few seconds a short burst plays:
+colour-split copies, shifted slices and a flicker of swapped letters. With animations = "off" it stays still.
 """
 import random
 
-from gi.repository import GLib, Gdk, Gtk, Pango, PangoCairo
+from gi.repository import GLib, Gdk, Gtk
 
-WORD = 'NuERA'
-GLITCH_CHARS = '_#/|01█▚'
+WORD = 'CHIRAL'
+GLITCH_CHARS = '_/█'
 FRAME_MS = 45
 BURST_FRAMES = (6, 11)
 PAUSE_MS = (2600, 6500)
 SPLIT_A = (0.94, 0.32, 0.36)     # red-ish copy
 SPLIT_B = (0.30, 0.85, 0.92)     # cyan copy
+CYAN = (0x4c / 255, 0xf4 / 255, 0xc3 / 255)
+
+# The mark, in units of its height (width MARK_W). The upper hook; the lower one is it turned 180°.
+MARK_W = 1.2
+HOOK = [(0.457, 0.0), (0.877, 0.0), (0.690, 0.212), (0.510, 0.212),   # the top bar
+        (0.252, 0.5), (0.440, 0.745), (0.188, 0.745), (0.0, 0.5)]      # the "<" arm
+PROMPT_STROKE = 0.068
+
+# Letters on a cap-height-1 grid: (width, [polygons]). S = stroke.
+S = 0.27
+
+
+def _rect(x, y, w, h):
+    return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+
+
+def _glyphs():
+    a_w, d = 1.3, 0.36                                  # A: width, leg thickness (horizontal)
+    slope = 0.36 * a_w
+    apex = 1 - (a_w / 2 - d) / slope
+
+    def inner(y):
+        return slope * (1 - y) + d, a_w - slope * (1 - y) - d
+    bar_top, bar_bot = 0.6, 0.8
+    l1, r1 = inner(bar_top)
+    l2, r2 = inner(bar_bot)
+    l3, r3 = inner(1)
+    return {
+        'C': (1.25, [_rect(0, 0, 1.25, S), _rect(0, 1 - S, 1.25, S), _rect(0, 0, S, 1)]),
+        'H': (1.2, [_rect(0, 0, S, 1), _rect(1.2 - S, 0, S, 1), _rect(0, 0.5 - S / 2, 1.2, S)]),
+        'I': (S + 0.04, [_rect(0, 0, S + 0.04, 1)]),
+        'R': (1.2, [_rect(0, 0, S, 1), _rect(0, 0, 1.2, S), _rect(1.2 - S, 0, S, 0.64),
+                    _rect(0, 0.44, 1.2, 0.2),                  # a thinner middle bar keeps the bowl open
+                    [(0.5, 0.64), (0.5 + S * 1.2, 0.64), (1.2, 1), (1.2 - S * 1.2, 1)]]),
+        # A: the outer shape, then the counter and the gap under the bar, wound the other way (holes)
+        'A': (a_w, [[(0, 1), (slope, 0), (a_w - slope, 0), (a_w, 1)],
+                    [(a_w / 2, apex), (l1, bar_top), (r1, bar_top)],
+                    [(l2, bar_bot), (l3, 1), (r3, 1), (r2, bar_bot)]]),
+        'L': (1.05, [_rect(0, 0, S, 1), _rect(0, 1 - S, 1.05, S)]),
+        '_': (1.1, [_rect(0, 1 - S, 1.1, S)]),
+        '/': (0.9, [[(0.9 - S, 0), (0.9, 0), (S, 1), (0, 1)]]),
+        '█': (1.1, [_rect(0, 0, 1.1, 1)]),
+    }
+
+
+GLYPHS = _glyphs()
+GAP = 0.24
+DRAW_H = 22          # the logo's height in the top bar (it is centred when the bar is taller)
+
+
+def word_width(word):
+    return sum(GLYPHS[c][0] for c in word) + GAP * (len(word) - 1)
+
+
+def mark_path(cr, x, y, h):
+    """Both hooks as one path (fill it); the mark is MARK_W * h wide."""
+    for turn in (False, True):
+        pts = [(MARK_W - px, 1 - py) if turn else (px, py) for px, py in HOOK]
+        cr.move_to(x + pts[0][0] * h, y + pts[0][1] * h)
+        for px, py in pts[1:]:
+            cr.line_to(x + px * h, y + py * h)
+        cr.close_path()
+
+
+def prompt_path(cr, x, y, h):
+    """Draws the ">_" between the hooks in the current colour."""
+    cr.set_line_width(max(1.0, PROMPT_STROKE * h))
+    cr.set_line_join(0)                       # mitre: a sharp ">"
+    cr.move_to(x + 0.43 * h, y + 0.40 * h)
+    cr.line_to(x + 0.64 * h, y + 0.515 * h)
+    cr.line_to(x + 0.43 * h, y + 0.63 * h)
+    cr.stroke()
+    cr.rectangle(x + 0.60 * h, y + 0.665 * h, 0.17 * h, max(1.0, 0.065 * h))
+    cr.fill()
+
+
+def word_path(cr, word, x, y, cap):
+    """Draws the word in the current colour, cap pixels tall."""
+    for c in word:
+        w, polys = GLYPHS.get(c, GLYPHS['█'])
+        for poly in polys:
+            cr.move_to(x + poly[0][0] * cap, y + poly[0][1] * cap)
+            for px, py in poly[1:]:
+                cr.line_to(x + px * cap, y + py * cap)
+            cr.close_path()
+        cr.fill()                             # winding fill: bars add up, the A's reversed holes cut out
+        x += (w + GAP) * cap
 
 
 def _rgb(hex_color):
@@ -29,8 +117,8 @@ class BrandMark(Gtk.DrawingArea):
         self.win = win
         self.frame = None            # None: still; else a dict describing this glitch frame
         self._left = 0
-        self.set_size_request(74, 18)
-        self.set_tooltip_text('innospaceone · NuERA')
+        self.set_size_request(int(MARK_W * (DRAW_H - 2) + 7 + word_width(WORD) * round(DRAW_H * 0.5)) + 2, 18)
+        self.set_tooltip_text('Chiral Terminal')
         self.connect('draw', self._draw)
         self._schedule_burst()
 
@@ -71,69 +159,45 @@ class BrandMark(Gtk.DrawingArea):
         return True
 
     # --- drawing ---
-    def _paint(self, cr, h, rgb, dx, word):
-        """The mark at x=dx, then the word."""
-        cr.save()
-        cr.translate(dx, 0)
-        s = h - 4                    # square size
-        x0, y0 = 1.5, 2.0
-        lw = max(1.4, s * 0.1)
-        cr.set_source_rgb(*rgb)
-        cr.set_line_width(lw)
-        # outline with the bottom-right corner left open for the "1"
-        cr.move_to(x0 + s, y0 + s * 0.62)
-        cr.line_to(x0 + s, y0)
-        cr.line_to(x0, y0)
-        cr.line_to(x0, y0 + s)
-        cr.line_to(x0 + s * 0.62, y0 + s)
-        cr.stroke()
-        cr.arc(x0 + s * 0.2, y0 + s * 0.22, s * 0.075, 0, 6.2832)
+    def _colours(self):
+        th = self.win.theme
+        fg = _rgb(th['fg'])
+        if th.get('crt'):
+            return _rgb(self.win.accent), fg
+        return CYAN, fg
+
+    def _paint(self, cr, h, mark_rgb, word_rgb, dx, word):
+        """The mark at x=dx, then the word, DRAW_H tall at most, centred."""
+        top = max(0, (h - DRAW_H) // 2)
+        h = min(h, DRAW_H)
+        mh = h - 2
+        x0, y0 = dx + 0.5, top + 1
+        cr.set_source_rgb(*mark_rgb)
+        mark_path(cr, x0, y0, mh)
         cr.fill()
-        # the "1" breaking out of the corner
-        layout = PangoCairo.create_layout(cr)
-        fd = Pango.FontDescription.from_string('DejaVu Serif Bold')
-        fd.set_absolute_size(s * 1.05 * Pango.SCALE)
-        layout.set_font_description(fd)
-        layout.set_text('1', -1)
-        _ink, logical = layout.get_pixel_extents()
-        iw, ih = logical.width, logical.height
-        cr.move_to(x0 + s - iw * 0.5, y0 + s - ih * 0.83)   # its flag breaks through the right edge
-        PangoCairo.layout_path(cr, layout)
-        cr.set_line_width(0.8)                                # a little extra weight at this size
-        cr.fill_preserve()
-        cr.stroke()
-        # the word
-        layout = PangoCairo.create_layout(cr)
-        fd = Pango.FontDescription.from_string('%s Bold' % self.win.cfg['font'].get('family', 'Monospace'))
-        fd.set_absolute_size(h * 0.56 * Pango.SCALE)
-        layout.set_font_description(fd)
-        layout.set_text(word, -1)
-        _tw, th = layout.get_pixel_size()
-        cr.move_to(x0 + s + 7, (h - th) / 2)
-        PangoCairo.show_layout(cr, layout)
-        cr.restore()
+        cr.set_source_rgb(*word_rgb)
+        prompt_path(cr, x0, y0, mh)
+        cap = round(h * 0.5)
+        word_path(cr, word, x0 + MARK_W * mh + 6, top + round((h - cap) / 2), cap)
 
     def _draw(self, _w, cr):
         h = self.get_allocated_height()
         w = self.get_allocated_width()
-        fg = _rgb(self.win.theme['fg'])
+        mark_rgb, fg = self._colours()
         bg = _rgb(self.win.theme['pane'])
         f = self.frame
         if not f:
-            self._paint(cr, h, fg, 0, WORD)
+            self._paint(cr, h, mark_rgb, fg, 0, WORD)
             return False
         if f['hide']:
             return False
-        # color-split copies behind the main one
-        cr.push_group()
-        self._paint(cr, h, SPLIT_A, -f['split'], f['word'])
-        cr.pop_group_to_source()
-        cr.paint_with_alpha(0.75)
-        cr.push_group()
-        self._paint(cr, h, SPLIT_B, f['split'], f['word'])
-        cr.pop_group_to_source()
-        cr.paint_with_alpha(0.75)
-        self._paint(cr, h, fg, 0, f['word'])
+        # colour-split copies behind the main one
+        for rgb, dx in ((SPLIT_A, -f['split']), (SPLIT_B, f['split'])):
+            cr.push_group()
+            self._paint(cr, h, rgb, rgb, dx, f['word'])
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(0.75)
+        self._paint(cr, h, mark_rgb, fg, 0, f['word'])
         # shifted slices
         for top, height, shift in f['slices']:
             y, sh = int(top * h), max(2, int(height * h))
@@ -142,6 +206,6 @@ class BrandMark(Gtk.DrawingArea):
             cr.clip()
             cr.set_source_rgb(*bg)
             cr.paint()
-            self._paint(cr, h, fg, shift, f['word'])
+            self._paint(cr, h, mark_rgb, fg, shift, f['word'])
             cr.restore()
         return False

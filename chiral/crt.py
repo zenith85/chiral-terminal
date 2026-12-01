@@ -14,6 +14,8 @@ import time
 import cairo
 from gi.repository import GLib
 
+from . import gpu
+
 try:
     import numpy as np
 except ImportError:          # no numpy: a flat screen
@@ -27,6 +29,7 @@ GLOW = 0.055         # strength of each of the four 1-px glow copies
 SCANLINE_PERIOD = 3  # px
 SCANLINE_ALPHA = 0.22
 VIGNETTE_ALPHA = 0.42
+REUSE_MAX = 12           # strand-only frames between full tube pictures (a missed cursor blink heals)
 BEND = 7             # default curvature of the glass, in % (settings: crt_bend, 0 = flat)
 SMOOTH_BAND = 2      # px: the smooth (settled) bend stretches the picture in strips this wide
 
@@ -144,10 +147,20 @@ def _overlay(w, h, scale):
 class Phosphor:
     """The CRT picture of one terminal. `animate()` says whether persistence runs (CRT theme, animations on)."""
 
-    def __init__(self, term, animate, bend=lambda: BEND):
+    def __init__(self, term, animate, bend=lambda: BEND, over=None, look=None, use_gpu=lambda: True):
         self.term = term
         self.animate = animate
         self.bend = bend             # curvature of the glass, in %
+        self.k = 0.0                 # ... as used for the picture on screen (mouse clicks follow it)
+        self.over = over             # over(cr, w, h): drawn on top of the tube picture (the strands, CPU)
+        self.look = look             # look() -> {'bg', 'fg', 't', 'strength', 'strands'}: for the GPU
+        self.use_gpu = use_gpu
+        self.tube = None             # this terminal's textures on the GPU
+        self.gpu_frame = self.gpu_out = None
+        term.connect('destroy', lambda *_: self._free_gpu())
+        self.picture = None          # the last full tube picture, reused while only the strands move
+        self.strands_only = False    # set just before a redraw that only moves the strands
+        self.reused = 0
         self.inner = False           # True while the real terminal draws into our offscreen frame
         self.size = None
         self.frame = self.screen = self.tmp = self.overlay = None
@@ -182,13 +195,34 @@ class Phosphor:
         if w < 2 or h < 2:
             return False
         fresh = self.size != (w, h, scale)
+        quick, self.strands_only = self.strands_only, False
+        now = time.monotonic()
+        k = max(0.0, min(30.0, float(self.bend() or 0))) / 100
+        if self.look is not None and self.use_gpu():
+            ctx = gpu.get()
+            if ctx is not None:
+                try:
+                    return self._draw_gpu(cr, ctx, w, h, scale, k, quick, now)
+                except Exception as e:  # noqa: BLE001 - driver trouble: the CPU takes over for good
+                    gpu.disable(str(e))
+                    self.tube = None
+                    fresh = True
+        elif self.tube is not None:
+            self._free_gpu()
+            fresh = True                       # back on the CPU: start its pictures afresh
+        self.k = k
+        if (quick and not fresh and self.picture is not None and now > self.until + 0.05
+                and self.reused < REUSE_MAX):
+            self.reused += 1                   # only the strands moved: the tube picture is as it was
+            self._show(cr, w, h)
+            return True
+        self.reused = 0
         if fresh:
             self.size = (w, h, scale)
-            self.frame, self.screen, self.tmp = (_surface(w, h, scale) for _ in range(3))
+            self.frame, self.screen, self.tmp, self.picture = (_surface(w, h, scale) for _ in range(4))
             self.overlay = _overlay(w, h, scale)
             self.flat_overlay = self.overlay
             self.lens = self.bent = None
-        k = max(0.0, min(30.0, float(self.bend() or 0))) / 100
         if (self.lens.k if self.lens else 0) != k:
             self.lens = _Lens(self.screen, w, h, k) if k else None
             self.bent = _surface(w, h, scale) if k else None
@@ -203,7 +237,6 @@ class Phosphor:
         finally:
             self.inner = False
 
-        now = time.monotonic()
         moving = not fresh and now <= self.until + 0.05 and self.animate()
         if moving:
             self._blend(min(max(now - self.last, 0.001), 0.1))
@@ -218,6 +251,73 @@ class Phosphor:
         if self.lens is not None:              # through the curved glass: fast while moving, smooth at rest
             (self.lens.fast if moving else self.lens.smooth)(self.screen, self.bent)
             shown = self.bent
+        pc = cairo.Context(self.picture)       # the tube picture, kept for frames where only the strands move
+        self._compose(pc, shown)
+        self._show(cr, w, h)
+        return True
+
+    def _draw_gpu(self, cr, ctx, w, h, scale, k, quick, now):
+        """The GPU path: the terminal draws its text only when it changed; the GPU does the rest."""
+        t = self.term
+        pw, ph = max(1, int(w * scale)), max(1, int(h * scale))
+        ctx.current()
+        new = self.tube is None or (self.tube.pw, self.tube.ph) != (pw, ph)
+        if new:
+            self._free_gpu()
+            self.tube = gpu.Tube(ctx, pw, ph)
+            self.gpu_frame, self.gpu_out = _surface(w, h, scale), _surface(w, h, scale)
+        moving = not new and now <= self.until + 0.05 and self.animate()
+        if new or not quick or moving:
+            self.inner = True                  # the terminal paints its background and text here
+            try:
+                t.draw(cairo.Context(self.gpu_frame))
+            finally:
+                self.inner = False
+            self.tube.upload(self.gpu_frame)
+            if moving:
+                steps = min(max(now - self.last, 0.001), 0.1) / 0.016
+                self.tube.phosphor(1 - (1 - RISE) ** steps, 1 - (1 - FALL) ** steps)
+            else:                              # settled: the phosphor shows the real picture
+                self.tube.phosphor(1.0, 1.0)
+        self.last = now
+        self.k = k
+        look = self.look()
+        self.tube.render(self.gpu_out, {
+            'size': (w, h), 'k': k, 'glow': GLOW, 'scan_alpha': SCANLINE_ALPHA, 'scan_period': SCANLINE_PERIOD,
+            'vig_alpha': VIGNETTE_ALPHA, 'scale': scale, 'bg': look['bg'], 'fg': look['fg'], 't': look['t'],
+            'strength': look['strength'], 'alpha': look['alpha'], 'knot_alpha': look['knot_alpha'],
+            'strands': look['strands']})
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_surface(self.gpu_out, 0, 0)
+        cr.paint()
+        cr.restore()
+        return True
+
+    def on_gpu(self):
+        return self.tube is not None
+
+    def _free_gpu(self):
+        if self.tube is not None:
+            try:
+                self.tube.free()
+            except Exception:  # noqa: BLE001
+                pass
+        self.tube = None
+        self.gpu_frame = self.gpu_out = None
+
+    def _show(self, cr, w, h):
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_surface(self.picture, 0, 0)
+        cr.paint()
+        cr.restore()
+        if self.over is not None:
+            cr.save()
+            self.over(cr, w, h)
+            cr.restore()
+
+    def _compose(self, cr, shown):
         cr.save()
         cr.set_operator(cairo.OPERATOR_SOURCE)
         cr.set_source_surface(shown, 0, 0)
@@ -230,7 +330,6 @@ class Phosphor:
         cr.set_source_surface(self.overlay, 0, 0)
         cr.paint()
         cr.restore()
-        return True
 
     def _blend(self, dt):
         """screen = per pixel: brightening → slow step (RISE), darkening → fast step (FALL).

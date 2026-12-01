@@ -4,6 +4,7 @@ Drag the title line to move it, the bottom-right corner to resize it, double-cli
 title to fill the workspace. Its font follows its width unless pinned with Ctrl +/-/0.
 """
 import math
+import time
 
 import cairo
 from gi.repository import GLib, Gdk, Gtk
@@ -29,6 +30,7 @@ class SubWindow(Gtk.EventBox):
         self._op = None
         self._fit_source = 0
         self.on_exit = None
+        self._fade_source = 0
 
         self.set_halign(Gtk.Align.START)
         self.set_valign(Gtk.Align.START)
@@ -239,6 +241,25 @@ class SubWindow(Gtk.EventBox):
     def set_focused(self, on):
         ctx = self.get_style_context()
         (ctx.add_class if on else ctx.remove_class)('focused')
+
+    def fade_to(self, alpha, ms=150):
+        """Fade the whole floating window to alpha (1 = solid) over ms."""
+        if self._fade_source:
+            GLib.source_remove(self._fade_source)
+            self._fade_source = 0
+        start, t0 = self.get_opacity(), time.monotonic()
+        if abs(start - alpha) < 0.01 or not self.get_mapped():
+            self.set_opacity(alpha)
+            return
+
+        def step():
+            f = min(1.0, (time.monotonic() - t0) * 1000 / ms)
+            self.set_opacity(start + (alpha - start) * f)
+            if f >= 1.0:
+                self._fade_source = 0
+                return False
+            return True
+        self._fade_source = GLib.timeout_add(16, step)
 
     def _on_hide(self, *_):
         self.win.hide_sub(self)

@@ -3,7 +3,7 @@
 The strands mirror the folder the terminal is in: one strand per entry, thicker ones for folders
 and thin ones for files (at most MAX_STRANDS, split in the same proportion for big folders). When
 the folder changes, new strands fade in and extra ones fade out; the others stay where they are.
-Everything is drawn in the text colour at a very low opacity, behind the text.
+Everything is drawn in the text colour, behind the text; `strength` (strands_strength) sets how visible.
 """
 import math
 import random
@@ -73,13 +73,16 @@ class StrandField:
 
     # ---------- geometry ----------
     @staticmethod
-    def _x(s, y, t):
-        return (s['x']
-                + s['amp1'] * math.sin(s['k1'] * y * math.pi + s['w1'] * t + s['phase'])
-                + s['amp2'] * math.sin(s['k2'] * y * math.pi - s['w2'] * t + s['phase'] * 1.7))
+    def _x(s, y, t, simple=False):
+        x = s['x'] + s['amp1'] * math.sin(s['k1'] * y * math.pi + s['w1'] * t + s['phase'])
+        if simple:                       # one slow wave only (CRT themes: a few frames a second)
+            return x
+        return x + s['amp2'] * math.sin(s['k2'] * y * math.pi - s['w2'] * t + s['phase'] * 1.7)
 
     @staticmethod
-    def _thickness(s, y, t):
+    def _thickness(s, y, t, simple=False):
+        if simple:                       # fixed shape: thick in the middle, thin at the ends
+            return max(0.15, s['width'] * (0.4 + 0.8 * math.sin(y * math.pi)))
         wave = 0.5 + 0.5 * math.sin(s['wk'] * math.pi * y + s['ww'] * t + s['wphase'])
         ripple = 0.5 + 0.5 * math.sin(3.1 * s['wk'] * math.pi * y - 0.5 * s['ww'] * t)
         return max(0.15, s['width'] * (0.15 + 1.25 * wave * (0.7 + 0.3 * ripple)))
@@ -93,7 +96,28 @@ class StrandField:
         return p
 
     # ---------- drawing ----------
-    def draw(self, cr, w, h, t, rgb):
+    def gpu_params(self, t):
+        """The strands for the GPU's tube shader: 20 numbers each (see gpu.TUBE). Links are left out."""
+        self.strands = [s for s in self.strands if s['dying'] is None or t - s['dying'] < FADE_S]
+        busy = max(0.6, min(1.0, 10.0 / max(1, len(self.strands))))
+        out = []
+        for s in self.strands:
+            p = self._presence(s, t) * busy
+            if p <= 0:
+                continue
+            (s1, v1), (s2, v2) = (s['knots'] + [(0.0, 0.0), (0.0, 0.0)])[:2]
+            out += [s['x'], s['amp1'], s['k1'], s['w1'],
+                    s['phase'], s['amp2'], s['k2'], s['w2'],
+                    s['width'], s['wk'], s['ww'], s['wphase'],
+                    p, 0.0, 0.0, 0.0,
+                    s1, v1, s2, v2]
+        return out
+
+    def draw(self, cr, w, h, t, rgb, strength=1.0, simple=False):
+        """strength: 1 = the faint original look; the default setting (50) is 2.5.
+        simple: a calmer sway that still looks smooth at a few frames a second (CRT themes)."""
+        if simple:
+            t *= 0.5
         if w < 20 or h < 20:
             return
         self.strands = [s for s in self.strands if s['dying'] is None or t - s['dying'] < FADE_S]
@@ -108,19 +132,19 @@ class StrandField:
                 continue
             if s['dying'] is None:
                 by_index[s['index']] = s
-            pts = [(self._x(s, i / SEGMENTS, t) * w, (i / SEGMENTS) * h) for i in range(SEGMENTS + 1)]
+            pts = [(self._x(s, i / SEGMENTS, t, simple) * w, (i / SEGMENTS) * h) for i in range(SEGMENTS + 1)]
             for i in range(SEGMENTS):
                 (x0, y0), (x1, y1) = pts[i], pts[i + 1]
-                thick = self._thickness(s, (i + 0.5) / SEGMENTS, t)
-                cr.set_source_rgba(r, g, b, p * ALPHA * (0.55 + 0.45 * min(1.0, thick / 1.5)))
+                thick = self._thickness(s, (i + 0.5) / SEGMENTS, t, simple)
+                cr.set_source_rgba(r, g, b, min(1.0, strength * p * ALPHA * (0.55 + 0.45 * min(1.0, thick / 1.5))))
                 cr.set_line_width(thick)
                 cr.move_to(x0, y0 - (2 if i == 0 else 0))
                 cr.line_to(x1, y1 + (2 if i == SEGMENTS - 1 else 0))
                 cr.stroke()
             for start, speed in s['knots']:
                 y = (start + speed * t) % 1.0
-                cr.set_source_rgba(r, g, b, p * KNOT_ALPHA * math.sin(y * math.pi))
-                cr.arc(self._x(s, y, t) * w, y * h, 1.2 + self._thickness(s, y, t), 0, 2 * math.pi)
+                cr.set_source_rgba(r, g, b, min(1.0, strength * p * KNOT_ALPHA * math.sin(y * math.pi)))
+                cr.arc(self._x(s, y, t, simple) * w, y * h, 1.2 + self._thickness(s, y, t, simple), 0, 2 * math.pi)
                 cr.fill()
         for ia, ib, y0, span in self.links:
             a, b2 = by_index.get(ia), by_index.get(ib)
@@ -129,9 +153,9 @@ class StrandField:
             p = min(self._presence(a, t), self._presence(b2, t)) * busy
             y = (y0 + 0.03 * math.sin(0.2 * t + ia)) % 1.0
             breath = 0.5 + 0.5 * math.sin(0.35 * t + ia * 1.3)
-            cr.set_source_rgba(r, g, b, p * LINK_ALPHA * (0.4 + 0.6 * breath))
+            cr.set_source_rgba(r, g, b, min(1.0, strength * p * LINK_ALPHA * (0.4 + 0.6 * breath)))
             cr.set_line_width(0.6)
-            xa, xb = self._x(a, y, t) * w, self._x(b2, y + span, t) * w
+            xa, xb = self._x(a, y, t, simple) * w, self._x(b2, y + span, t, simple) * w
             cr.move_to(xa, y * h)
             cr.curve_to(xa + (xb - xa) * 0.3, (y + span * 0.1) * h, xb - (xb - xa) * 0.3, (y + span * 0.9) * h,
                         xb, (y + span) * h)

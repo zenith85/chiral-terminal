@@ -71,6 +71,15 @@ if [ "$CHIRAL_ROLE" = team ]; then       # the locked team-session shell
   PS1='\[\e[1;35m\]team\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]$ '
 fi
 
+if [ "$CHIRAL_ROLE" = main ] || [ "$CHIRAL_ROLE" = side ] || [ "$CHIRAL_ROLE" = sub ]; then
+  for __chiral_p in $CHIRAL_EMBED; do          # window programs (gitk): inside a floating window
+    eval "function $__chiral_p {
+      if [ -n \"\$DISPLAY\" ]; then \"\$CHIRAL_BIN\" --popout -- $__chiral_p \"\$@\"; else command $__chiral_p \"\$@\"; fi
+    }"
+  done
+  unset __chiral_p
+fi
+
 if [ "$CHIRAL_ROLE" = main ]; then
   for __chiral_p in $CHIRAL_POPOUT; do
     eval "function $__chiral_p {
@@ -120,6 +129,7 @@ class Runtime:
             'CHIRAL_RUNTIME': self.dir,
             'CHIRAL_BIN': CHIRAL_BIN,
             'CHIRAL_POPOUT': ' '.join(str(p) for p in cfg.get('popout', [])),
+            'CHIRAL_EMBED': ' '.join(str(p) for p in cfg.get('embed', [])),
             'CHIRAL_REAL_EDITOR': real_editor,
             'TERM': 'xterm-256color',
             'COLORTERM': 'truecolor',

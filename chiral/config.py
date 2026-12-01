@@ -12,9 +12,15 @@ DEFAULTS = {
     'animations': 'normal',
     'background': 'strands',
     'crt_bend': 7,
+    'gpu': True,
+    'strands_strength': 50,
+    'opacity': 100,
+    'see_through': 30,
+    'tab_panel': 'right',
     'editor': '',
     'awareness': True,
     'popout': ['nano', 'vim', 'vi', 'nvim', 'less', 'man', 'htop', 'top'],
+    'embed': ['gitk'],
     'font': {
         'family': 'Monospace',
         'size': 12,
@@ -41,9 +47,15 @@ accent = "theme"            # theme (the theme's own), amber, teal, blue, sky, s
 animations = "normal"       # normal (120 ms), fast (60 ms), off
 background = "strands"      # strands: faint moving strands behind the text; off: plain
 crt_bend = 7                # CRT themes: how curved the glass is, in % (0 = flat, 20 = fishbowl)
+gpu = true                  # CRT themes: draw the tube on the graphics card (false: on the CPU)
+strands_strength = 50       # how visible the strands are: 10 = barely, 100 = bold
+opacity = 100               # new windows: 100 = solid, 30 = see-through (the top bar slider sets each window)
+see_through = 30            # floating windows while you type in the main terminal: 10 = faint, 100 = solid (off)
+tab_panel = "right"         # the tab strip (live thumbnails of the tabs in this window): right, left, off
 editor = ""                 # empty: $EDITOR, then nano
 awareness = true            # top bar showing git, H (binary files), py/node/docker/make of the current folder
 popout = ["nano", "vim", "vi", "nvim", "less", "man", "htop", "top"]   # open in a sub-terminal when typed in the main shell
+embed = ["gitk"]            # window programs that open inside a floating window when typed in a terminal
 
 [font]
 family = "Monospace"
@@ -217,9 +229,15 @@ LAYOUT = [
             ('animations', 'normal (120 ms), fast (60 ms), off'),
             ('background', 'strands: faint moving strands behind the text; off: plain'),
             ('crt_bend', 'CRT themes: how curved the glass is, in % (0 = flat, 20 = fishbowl)'),
+            ('gpu', 'CRT themes: draw the tube on the graphics card (false: on the CPU)'),
+            ('strands_strength', 'how visible the strands are: 10 = barely, 100 = bold'),
+            ('opacity', 'new windows: 100 = solid, 30 = see-through (the top bar slider sets each window)'),
+            ('see_through', 'floating windows while you type in the main terminal: 10 = faint, 100 = solid (off)'),
+            ('tab_panel', 'the tab strip (live thumbnails of the tabs in this window): right, left, off'),
             ('awareness', 'top bar: git, H (binary files), py/node/docker/make of the current folder'),
             ('editor', 'empty: $EDITOR, then nano'),
-            ('popout', 'open in a sub-terminal when typed in the main shell')]),
+            ('popout', 'open in a sub-terminal when typed in the main shell'),
+            ('embed', 'window programs that open inside a floating window when typed in a terminal')]),
     ('font', [('family', ''), ('size', 'main terminal, in points'),
               ('auto', 'sub-terminals choose their size from their width'), ('auto_min', ''), ('auto_max', ''),
               ('auto_columns', 'aim for this many columns'), ('line_height', ''),
