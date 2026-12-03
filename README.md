@@ -52,6 +52,16 @@ Splits share the width; the focused one has the bigger font. `exit` or **Ctrl+Sh
   file the agent reads. With `claude.watch = "auto"` a failed command is explained automatically by the
   agent you used last (never while you type in it). `#question` in the command bar or **Ctrl+Shift+E**
   go to that agent. Open as many agents as you like.
+- **The bible:** when a Claude or Codex agent opens, Chiral asks *Do we have faith in the bible?*
+  **Yes** creates the project's bible if needed, and the agent names every class it creates from it. The
+  agent runs `bible name openTheFridge` and uses the code that comes back as the class name: `OTF`. If
+  `OTF` is already taken (say by `OnTheFridge`), the next is `OTF_a`, then `OTF_b`. **No** opens a normal
+  agent.
+  - Each bible is a Markdown table, encrypted, at `~/.config/chiral/bibles/<project>_bible.md`. Its key
+    is `~/.config/chiral/bible.key`.
+  - Shift+↑ → `bibles` shows every map; `bible: <project>_bible` shows one.
+  - `restart chiral` keeps each agent's answer.
+  - While an agent with faith is open, a golden angel's halo floats above the Chiral logo.
 - **Ctrl+←/→** moves focus: file tree → main terminal → floating windows → columns. The focused
   terminal's border lights up in the accent color; others have a gray border.
 - **Ctrl+Shift+C / V** copy / paste.

@@ -27,7 +27,7 @@ from . import config, crt, fonts, shell, strands, themes
 from .bars import CommandBar, Toast, WindowBar
 from .awareness import AwarenessBar
 from .agents import AgentManager
-from . import android, embed, imageview, keysheet, mediaview, places, tabs
+from . import android, bible, embed, imageview, keysheet, mediaview, places, tabs
 from .session import RemoteView, ShareServer
 from .side import Column
 from .strands import StrandField
@@ -1384,7 +1384,7 @@ class MainWindow(Gtk.ApplicationWindow):
             kind = getattr(s, 'agent_kind', None) if s.agent else getattr(s, 'restore_as', None)
             if kind and not s.remote:
                 subs.append({'kind': kind, 'cwd': self._restart_folder(s.term), 'geom': [s.x, s.y, s.w, s.h],
-                             'visible': s.get_visible()})
+                             'visible': s.get_visible(), 'bible': getattr(s, 'bible', False)})
         return {
             'cwd': self._restart_folder(self.main_term),
             'own': {k: self.cfg[k] for k in OWN_KEYS if k in self.cfg},
@@ -1453,7 +1453,8 @@ class MainWindow(Gtk.ApplicationWindow):
                 if s['kind'] == 'shell':
                     sub = self.new_shell(cwd=s.get('cwd'))
                 else:
-                    sub = self.agents.spawn(s.get('cwd'), s['kind'], resume=s.get('cwd') not in resumed)
+                    sub = self.agents.spawn(s.get('cwd'), s['kind'], resume=s.get('cwd') not in resumed,
+                                            faith=s.get('bible', False))
                     resumed.add(s.get('cwd'))
                 if s.get('geom'):
                     sub.place(*s['geom'])
@@ -1894,6 +1895,14 @@ class MainWindow(Gtk.ApplicationWindow):
     def new_agent(self, kind=None):
         self.agents.spawn(self.focused_folder(), kind)
 
+    def show_bibles(self, project=None):
+        """Every bible's map (or one project's), decrypted, in a floating window; q closes it."""
+        line = 'CHIRAL_BIBLE_COLOUR=1 %s -m chiral.bible list %s | less -R' % (
+            shlex.quote(sys.executable), shlex.quote(project) if project else '')
+        sub = self.new_sub('%s_bible' % project if project else 'bibles', argv=['/bin/bash', '-c', line],
+                           cwd=os.path.expanduser('~'), app_mode=True)
+        return sub
+
     # ---------- top-bar agent icons: install, sign in / set up, or open ----------
     def _ask(self, title, text, ok='Continue'):
         dlg = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
@@ -2076,6 +2085,7 @@ class MainWindow(Gtk.ApplicationWindow):
             ('AI agent: claude', lambda: self.new_agent('claude')),
             ('AI agent: codex', lambda: self.new_agent('codex')),
             ('AI agent: local (ollama)', lambda: self.new_agent('local')),
+            ('bibles: every class-name map', self.show_bibles),
             ('new terminal window', self.new_shell),
             ('new split on the right (Shift+→)', self.add_column),
             ('new split on the left', lambda: self.add_column(side='left')),
@@ -2102,6 +2112,8 @@ class MainWindow(Gtk.ApplicationWindow):
             ('awareness bar: show / hide', lambda: self.set_flag('awareness', not self.cfg.get('awareness', True))),
             ('hex view of a file…', lambda: (self.show_panel('tree'), self.toast('select a file, press x'))),
         ]
+        for name in bible.projects():
+            cmds.append(('bible: %s_bible' % name, lambda n=name: self.show_bibles(n)))
         for name in ('strands', 'off'):
             cmds.append(('background: ' + name, lambda n=name: self.set_setting('background', n)))
         for name in themes.ANIMATION_MS:

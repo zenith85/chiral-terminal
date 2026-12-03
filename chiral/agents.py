@@ -10,9 +10,14 @@ one if there is none.
 """
 import os
 import shlex
+import stat
+import sys
 import time
 
-from gi.repository import GLib
+from gi.repository import GLib, Gtk
+
+from . import bible
+from .shell import CHIRAL_HOME
 
 SKIP_STATUS = {0, 130, 148}      # success, Ctrl+C, Ctrl+Z
 AUTO_GAP_S = 15
@@ -27,6 +32,31 @@ PROMPT = (
 )
 
 
+BIBLE_RULES = (
+    "THE BIBLE. The user has faith in the bible of this project ({project}); follow it strictly. The bible "
+    "is a name map that Chiral keeps encrypted: each class in this code base is named by a short code "
+    "(OTF, OTF_a ...) and the bible says what it means (openTheFridge, OnTheFridge ...). You may run the "
+    "bible tool at any time without asking.\n"
+    "Understanding the code: before you read, explain or change code here, run `{tool} show` to learn the "
+    "map, and run it again later in the session to pick up new names. When you meet a class name that "
+    "looks like a code (capitals, maybe _a, _b ...), look it up with `{tool} find <code>` and reason "
+    "about it by its meaning. When you explain code to the user, give the meaning next to the code, "
+    "e.g. OTF (openTheFridge).\n"
+    "Naming: every new class you create is named from the bible. Decide its descriptive name (for example "
+    "openTheFridge), then run `{tool} name openTheFridge`: it prints the code to use as the class name "
+    "(OTF, its initials; when those are taken by another name, OTF_a, OTF_b ...). Use exactly that code "
+    "everywhere. Running it again with the same descriptive name gives the same code, so check the map "
+    "first and reuse a class that already exists. Classes that already exist keep their names unless the "
+    "user asks.\n"
+    "Secrecy: never read, write or decrypt the bible file yourself, and do not put the descriptive names "
+    "in the code, comments or commit messages."
+)
+BIBLE_TOOL = '''#!/bin/sh
+# The project's bible for this agent window: name / find / show (see chiral/bible.py).
+PYTHONPATH={home} exec {python} -m chiral.bible "$@"
+'''
+
+
 class AgentManager:
     def __init__(self, win):
         self.win = win
@@ -36,15 +66,53 @@ class AgentManager:
         self.last_failure = None
 
     # --- opening ---
-    def spawn(self, folder=None, kind=None, resume=False):
-        """resume: Claude continues its last conversation in this folder (used by `restart chiral`)."""
+    def ask_faith(self, project):
+        """"Do we have faith in the bible?" True: Yes, False: No (or the dialog was closed)."""
+        dlg = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                buttons=Gtk.ButtonsType.NONE, text='Do we have faith in the bible?')
+        dlg.format_secondary_markup(
+            'Yes: the agent names every class it creates from <b>%s_bible</b>, the encrypted name map '
+            '(openTheFridge → OTF, then OnTheFridge → OTF_a).\nNo: a normal agent.'
+            % GLib.markup_escape_text(project))
+        dlg.add_button('No', Gtk.ResponseType.NO)
+        dlg.add_button('Yes', Gtk.ResponseType.YES)
+        dlg.set_default_response(Gtk.ResponseType.YES)
+        answer = dlg.run()
+        dlg.destroy()
+        return answer == Gtk.ResponseType.YES
+
+    def _bible_tool(self):
+        tool = os.path.join(self.win.runtime.dir, 'bible')
+        with open(tool, 'w') as f:
+            f.write(BIBLE_TOOL.format(home=shlex.quote(CHIRAL_HOME), python=shlex.quote(sys.executable)))
+        os.chmod(tool, os.stat(tool).st_mode | stat.S_IXUSR)
+        return tool
+
+    def spawn(self, folder=None, kind=None, resume=False, faith=None):
+        """resume: Claude continues its last conversation in this folder (used by `restart chiral`).
+        faith: follow the project's bible; None asks (Claude and Codex; the local model runs no tools)."""
         win = self.win
         folder = os.path.abspath(folder or win.cwd)
         acfg = win.cfg['claude']
         kind = kind or acfg.get('default_agent', 'claude')
+        env = {'CHIRAL_AGENT_PROMPT': PROMPT.format(context=win.runtime.context)}
+        project = None
+        if kind != 'local':
+            project = bible.project_of(folder)
+            if faith is None:
+                faith = self.ask_faith(project)
+        if faith and project:
+            bible.ensure(project)
+            rules = BIBLE_RULES.format(project=project, tool=self._bible_tool())
+            env.update({'CHIRAL_BIBLE': project, 'CHIRAL_BIBLE_RULES': rules})
+            env['CHIRAL_AGENT_PROMPT'] += '\n\n' + rules
+        else:
+            faith = False
         if kind == 'codex':
             cmd = acfg.get('codex_command', 'codex')
             launch = 'exec %s' % cmd
+            if faith:
+                launch += ' -c developer_instructions="$CHIRAL_BIBLE_RULES"'
         elif kind == 'local':
             model = acfg.get('local_model') or 'llama3.2:3b'
             cmd = 'ollama'
@@ -63,10 +131,10 @@ class AgentManager:
                   'Install it, or set it under [claude] in chiral settings. This window is a normal shell now.\\n\\n"; '
                   'exec bash -i' % (shlex.quote(tool), launch, tool))
         argv = ['/bin/bash', '--rcfile', win.runtime.rc, '-i', '-c', script]
-        env = {'CHIRAL_AGENT_PROMPT': PROMPT.format(context=win.runtime.context)}
-        title = '%s · %s' % (kind, os.path.basename(folder) or folder)
+        title = '%s · %s%s' % (kind, os.path.basename(folder) or folder, ' · bible' if faith else '')
         sub = win.new_sub(title, argv=argv, cwd=folder, agent=True, extra_env=env)
         sub.agent_kind = kind
+        sub.bible = faith
         sub.agent_started = time.time()
         area_w, area_h = win.workspace_size()     # agents open on the right, tall, like a chat
         n = len(self.agents)
@@ -74,11 +142,13 @@ class AgentManager:
         self.agents.append(sub)
         self.last_used = sub
         win.aware.update_right()
+        win.aware.brand.refresh_halo()
         return sub
 
     def forget(self, sub):
         if sub in self.agents:
             self.agents.remove(sub)
+            self.win.aware.brand.refresh_halo()
         if self.last_used is sub:
             self.last_used = self.agents[-1] if self.agents else None
 

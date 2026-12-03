@@ -4,8 +4,13 @@ The mark: two hooked chevrons, the same shape turned half a turn (a chiral pair)
 The word CHIRAL is drawn as blocky shapes, not a font, so it looks the same everywhere. The mark is the
 brand cyan; CRT themes draw it in their own phosphor colour. Every few seconds a short burst plays:
 colour-split copies, shifted slices and a flicker of swapped letters. With animations = "off" it stays still.
+
+While an AI agent with faith in the bible is open in the window, a golden angel's halo floats above the
+mark, gently bobbing and glowing.
 """
+import math
 import random
+import time
 
 from gi.repository import GLib, Gdk, Gtk
 
@@ -17,6 +22,9 @@ PAUSE_MS = (2600, 6500)
 SPLIT_A = (0.94, 0.32, 0.36)     # red-ish copy
 SPLIT_B = (0.30, 0.85, 0.92)     # cyan copy
 CYAN = (0x4c / 255, 0xf4 / 255, 0xc3 / 255)
+HALO = (1.0, 0.84, 0.36)         # gold
+HALO_MS = 50
+HALO_PERIOD_S = 2.4              # one bob up and down
 
 # The mark, in units of its height (width MARK_W). The upper hook; the lower one is it turned 180°.
 MARK_W = 1.2
@@ -117,6 +125,7 @@ class BrandMark(Gtk.DrawingArea):
         self.win = win
         self.frame = None            # None: still; else a dict describing this glitch frame
         self._left = 0
+        self._halo_source = 0
         self.set_size_request(int(MARK_W * (DRAW_H - 2) + 7 + word_width(WORD) * round(DRAW_H * 0.5)) + 2, 18)
         self.set_tooltip_text('Chiral Terminal')
         self.connect('draw', self._draw)
@@ -158,6 +167,48 @@ class BrandMark(Gtk.DrawingArea):
         self.queue_draw()
         return True
 
+    # --- the halo ---
+    def faithful(self):
+        agents = getattr(self.win, 'agents', None)
+        return bool(agents and any(getattr(s, 'bible', False) for s in agents.agents))
+
+    def refresh_halo(self):
+        """Call when agents open or close: shows or hides the halo, and runs its bobbing while shown."""
+        on = self.faithful()
+        if on and not self._halo_source and self.win.cfg.get('animations', 'normal') != 'off':
+            self._halo_source = GLib.timeout_add(HALO_MS, self._halo_tick)
+        elif not on and self._halo_source:
+            GLib.source_remove(self._halo_source)
+            self._halo_source = 0
+        self.queue_draw()
+
+    def _halo_tick(self):
+        if not self.faithful():
+            self._halo_source = 0
+            self.queue_draw()
+            return False
+        if self.get_mapped():
+            self.queue_draw()
+        return True
+
+    def _halo(self, cr, cx, top, mh, rgb=HALO):
+        """A flat golden ring above the mark, with a soft glow; it bobs while animations are on."""
+        phase = (time.monotonic() % HALO_PERIOD_S) / HALO_PERIOD_S * 2 * math.pi if self._halo_source else 0
+        rx, ry = 0.36 * MARK_W * mh, max(2.2, 0.11 * mh)
+        cy = top + ry * 0.35 + 0.8 * math.sin(phase)
+        cr.save()
+        cr.translate(cx, cy)
+        cr.scale(rx, ry)
+        cr.arc(0, 0, 1, 0, 2 * math.pi)
+        cr.restore()
+        path = cr.copy_path()
+        for width, alpha in ((5.0, 0.10 + 0.06 * math.sin(phase)), (3.0, 0.25), (1.4, 1.0)):
+            cr.new_path()
+            cr.append_path(path)
+            cr.set_source_rgba(rgb[0], rgb[1], rgb[2], alpha)
+            cr.set_line_width(width)
+            cr.stroke()
+
     # --- drawing ---
     def _colours(self):
         th = self.win.theme
@@ -175,6 +226,8 @@ class BrandMark(Gtk.DrawingArea):
         cr.set_source_rgb(*mark_rgb)
         mark_path(cr, x0, y0, mh)
         cr.fill()
+        if self.faithful():
+            self._halo(cr, x0 + MARK_W * mh / 2, max(0, top - 2), mh, HALO if mark_rgb != word_rgb else mark_rgb)
         cr.set_source_rgb(*word_rgb)
         prompt_path(cr, x0, y0, mh)
         cap = round(h * 0.5)
